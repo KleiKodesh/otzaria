@@ -34,8 +34,8 @@ se.HybridMeta meta({
   0,
 );
 
-se.FusedHit hit(int line, {int book = 1, int section = 0, double fused = 1, double? lexical = 1}) =>
-    se.FusedHit(line, book, line, fused, lexical, null, lexical == null ? 'semantic' : 'lexical', 0, section);
+se.FusedHit hit(int line, {int book = 1, int section = 0, double fused = 1, double? lexical = 1, bool stale = false}) =>
+    se.FusedHit(line, book, line, fused, lexical, null, lexical == null ? 'semantic' : 'lexical', 0, section, stale);
 
 /// An engine session over a fixed fused list: window(n) = its first n.
 class FakeSession implements SemanticHybridSessionPort {
@@ -458,6 +458,14 @@ void main() {
     expect(r.results.first.merged.single.id.toInt(), 3);
     expect(r.groupCount, 2);
     expect(port.hashesAsked.single, [1, 2, 3]);
+  });
+
+  test('Otzaria-compat is on; a stale hit keeps its snippet with the stale status', () async {
+    port.hits = [hit(1, stale: true), hit(2)];
+    final r = (await backend.search(request(limit: 5), cancel: SemanticCancelHandle())).response;
+    expect(port.hybridOptions.single.otzariaCompat, isTrue);
+    expect(r.results.map((x) => x.textStatus), [TextStatus.stale, TextStatus.ok]);
+    expect(r.results.first.snippetHtml, isNotEmpty);
   });
 
   test('search: cancelling stops the step through the engine token', () async {

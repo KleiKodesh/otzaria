@@ -309,6 +309,9 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
       fuzzyMaxDistance: request.effectiveFuzzyMaxDistance,
       matchNikud: request.matchNikud,
       matchTeamim: request.matchTaamim,
+      // Otzaria's handling of a library changed since the index or the
+      // vector set was built (re-check, plans, moved windows, stale marks)
+      otzariaCompat: true,
     );
     final key = jsonEncode([
       request.query,
@@ -391,9 +394,10 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
       final h = e.hit;
       final place = places[h.lineId] ?? _unknownPlace(h);
       final text = texts[h.lineId] ?? const SemanticLineText(null);
-      final status = text.status;
+      // a line whose text changed since it was embedded: Otzaria's stale status
+      final status = text.status == TextStatus.ok && h.stale ? TextStatus.stale : text.status;
       final (snippet, highlighted) = switch (status) {
-        TextStatus.ok => paintShown(painter, text.text!, windows[at], lexical: h.lexical != null),
+        TextStatus.ok || TextStatus.stale when text.text != null => paintShown(painter, text.text!, windows[at], lexical: h.lexical != null),
         _ => ('', false),
       };
       results.add(

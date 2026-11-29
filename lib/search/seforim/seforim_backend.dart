@@ -239,8 +239,7 @@ class SeforimBackend {
       return;
     }
     _libraryChanged = false;
-    unawaited(close().then((_) => operations()).then((_) {},
-        onError: (Object e) => debugPrint('seforim: library update failed: $e')));
+    unawaited(_reopenAfterDbChange(closeFirst: true));
   }
 
   /// seforim.db is closed for an external write: nothing may open it.
@@ -273,7 +272,20 @@ class SeforimBackend {
     final wasOpen = _openBeforeHold;
     _openBeforeHold = false;
     if (!reopened || !wasOpen) return;
-    unawaited(operations().then((_) {}, onError: (Object e) => debugPrint('seforim: reopen after a DB change failed: $e')));
+    unawaited(_reopenAfterDbChange());
+  }
+
+  /// Reopens after the app wrote seforim.db (per-book update) and tells the
+  /// engine's semantic resolver the library changed, so it lets go of the
+  /// texts it read before the write.
+  Future<void> _reopenAfterDbChange({bool closeFirst = false}) async {
+    try {
+      if (closeFirst) await close();
+      final (lib, _) = await (_opening ?? _start());
+      await lib.worker.semanticLibraryChanged();
+    } catch (e) {
+      debugPrint('seforim: reopen after a DB change failed: $e');
+    }
   }
 
   /// The search operations on the seforim engine; opens (and on first run

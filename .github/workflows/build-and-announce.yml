@@ -1566,13 +1566,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          search_lib="${FLUTTER_BUILD_DIR}/bundle/lib/libsearch_engine.so"
+          search_lib="${FLUTTER_BUILD_DIR}/bundle/lib/libseforim_search_native.so"
           test -f "$search_lib"
           incompatible=$(strings "$search_lib" \
             | grep -Eo 'GLIBC_2\.(3[7-9]|[4-9][0-9])' \
             | sort -Vu || true)
           if [ -n "$incompatible" ]; then
-            echo "::error::libsearch_engine.so requires a glibc newer than Bookworm"
+            echo "::error::libseforim_search_native.so requires a glibc newer than Bookworm"
             printf '%s\n' "$incompatible"
             exit 1
           fi

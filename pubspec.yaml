@@ -548,15 +548,13 @@ dart_pre_commit:
   outdated: false
   pull-up-dependencies: false
 
-# seforim-engine branch: the seforim_search native library, built from a
-# sibling engine checkout (cargo build --release -p engine-ffi). Local
-# development against that checkout: an untracked pubspec_overrides.yaml with
+# seforim-engine branch: the seforim_search native library is the engine's
+# prebuilt release library (KleiKodesh/SeforimLibrarySearchEngine release
+# v<package version>), SHA-256 pinned in the package; the git ref above must be
+# a commit that holds those pinned hashes. Local development against a sibling
+# engine checkout: an untracked pubspec_overrides.yaml with
 #   dependency_overrides: {seforim_search: {path: ../SeforimdbSerachEngine/dart/seforim_search}}
 hooks:
   user_defines:
     seforim_search:
-      source: file
-      path: ../SeforimdbSerachEngine/target/release/seforim_search_native.dll
-      # no library at that path (no sibling checkout): bundle none, the build
-      # still succeeds, without full-text search
-      optional: true
+      source: prebuilt

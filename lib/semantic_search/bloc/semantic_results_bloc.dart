@@ -15,7 +15,7 @@ import 'package:otzaria/semantic_search/models/semantic_failure.dart';
 import 'package:otzaria/semantic_search/models/semantic_feedback_snapshots.dart';
 import 'package:otzaria/semantic_search/models/semantic_result_item.dart';
 import 'package:otzaria/semantic_search/repository/semantic_results_source.dart';
-import 'package:otzaria_search_engine/otzaria_search_engine.dart'
+import 'package:otzaria/semantic_search/models/semantic_engine_types.dart'
     show MergedSibling, SemanticPassageHighlight;
 
 export 'semantic_results_event.dart';

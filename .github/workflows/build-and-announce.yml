@@ -1497,13 +1497,6 @@ jobs:
             'use_precompiled_binaries: false' \
             'verbose_logging: true' \
             > cargokit_options.yaml
-          printf '%s\n' \
-            '' \
-            'hooks:' \
-            '  user_defines:' \
-            '    otzaria_search_engine:' \
-            '      build_from_source: true' \
-            >> pubspec.yaml
 
       # התוסף קורא ל-webkit_web_view_get_theme_color (קיים רק מ-WebKit 2.50) בלי guard גרסה;
       # ה-SDK הוא 2.48 — עוטפים ב-WEBKIT_CHECK_VERSION עד שיתוקן בחבילה.
@@ -1845,7 +1838,7 @@ jobs:
           path: linux-build/*
 
       # build-library-index.yml שבמאגר SeforimLibrary בונה את אינדקס הספרייה
-      # מחבילת ה-raw הזו, וחותם באיזו גרסת otzaria_search_engine נבנה. הנעילה
+      # מחבילת ה-raw הזו, וחותם באיזו גרסת seforim_search נבנה. הנעילה
       # נוסעת לשם כארטיפקט לצד החבילה — הבנייה כאן מסרבת לאינדקס שנבנה בגרסה אחרת.
       - name: Upload index build inputs
         if: matrix.target == 'raw' && matrix.arch == 'x86_64'

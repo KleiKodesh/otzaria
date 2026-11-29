@@ -1,0 +1,486 @@
+// The full-text search backend (KleiKodesh seforim_search): opens the library (seforim.db + its own index),
+// builds the index on first run with progress, and maps the app's book
+// identities and facets onto the engine's book ids.
+import 'dart:async';
+import 'package:otzaria/search/utils/book_fingerprints.dart';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:otzaria/core/app_paths.dart';
+import 'package:otzaria/data/book_identity.dart';
+import 'package:otzaria/data/constants/database_constants.dart';
+import 'package:otzaria/data/data_providers/tantivy_data_provider.dart';
+import 'package:otzaria/data/repository/data_repository.dart';
+import 'package:otzaria/indexing/repository/indexing_repository.dart';
+import 'package:otzaria/indexing/utils/book_facet_metadata_cache.dart';
+import 'package:otzaria/library/hidden/hidden_library_selection.dart';
+import 'package:otzaria/library/models/library.dart';
+import 'package:otzaria/models/book_source.dart';
+import 'package:otzaria/models/books.dart';
+import 'package:otzaria/search/book_facet.dart';
+import 'package:otzaria/search/utils/facet_helper.dart';
+import 'package:path/path.dart' as p;
+import 'package:seforim_search/seforim_db.dart';
+import 'package:seforim_search/seforim_search.dart' show IndexOptions, TranslationLexicon, UserDocumentInfo;
+
+import 'acronym_lexicon.dart';
+import 'app_seforim_db.dart';
+import 'seforim_index_writer.dart';
+
+import 'seforim_search_engine_operations.dart';
+
+/// One indexed book as the app knows it.
+class CatalogBook {
+  CatalogBook(this.book, this.key, this.facets);
+  final Book book;
+
+  /// The app's indexed file path (`BookIdentity.indexedFilePath`): the key
+  /// results and per-book counts carry.
+  final String key;
+
+  /// Its category facet path and dimension facets (author / era / base).
+  final List<String> facets;
+}
+
+/// The app's official DB books by seforim.db book id, and facet -> books.
+class BookCatalog {
+  BookCatalog(this.byId, [Map<String, CatalogBook>? byKey, this.library]) : byKey = byKey ?? {};
+  final Map<int, CatalogBook> byId;
+
+  /// The app's full library tree (hidden categories resolve their books on it).
+  final Library? library;
+
+  HiddenLibrarySelection? _hiddenFor;
+  Set<int> _hiddenIds = const {};
+
+  /// The library books [hidden] keeps out of search (Otzaria drops them from
+  /// its index; here the library index stays whole and the search skips them).
+  Set<int> hiddenBookIds(HiddenLibrarySelection hidden) {
+    if (hidden.isEmpty) return const {};
+    if (hidden == _hiddenFor) return _hiddenIds;
+    final byCategory = library == null ? const <Book>{} : hidden.booksHiddenByCategory(library!);
+    _hiddenIds = {
+      for (final e in byId.entries)
+        if (hidden.excludesFromIndex(e.value.book, categoryHiddenBooks: byCategory)) e.key,
+    };
+    _hiddenFor = hidden;
+    return _hiddenIds;
+  }
+
+  /// Every indexable book outside the official library by its indexed file
+  /// path (user documents: text books, PDFs, attached libraries).
+  final Map<String, CatalogBook> byKey;
+
+  /// The app's books by user-index book id (set when the library opens and
+  /// after each user-index commit).
+  final Map<int, CatalogBook> byUserBookId = {};
+
+  static Future<BookCatalog> load() async {
+    final library = await DataRepository.instance.library;
+    await BookFacetMetadataCache.instance.warmUp();
+    final out = <int, CatalogBook>{};
+    final others = <String, CatalogBook>{};
+    for (final book in library.getAllBooks()) {
+      final id = book.id;
+      final official = id != null && book.source is OfficialBookSource;
+      final facets = <String>[
+        BookFacet.buildFacetPath(
+          title: book.title,
+          topics: book.topics,
+          externalLibraryId: book.externalLibraryId,
+          bookId: book.id,
+          source: book.source,
+          categoryPath: book.category?.path ?? book.categoryPath,
+          fileType: book.fileType,
+          filePath: book is FileBook ? book.path : book.filePath,
+        ),
+        ...BookFacetMetadataCache.instance.extraFacetsForBook(
+          book,
+          // ignore: invalid_use_of_visible_for_testing_member
+          isFoundational: IndexingRepository.foundationalTierForBook(book) != null,
+        ),
+      ];
+      final entry = CatalogBook(book, BookIdentity.indexedFilePath(book), facets);
+      if (official) {
+        out[id] = entry;
+      } else {
+        others[entry.key] = entry;
+      }
+    }
+    return BookCatalog(out, others, library);
+  }
+
+  /// Maps the user index's documents to the app's books by key.
+  void attachUserDocuments(List<UserDocumentInfo> docs) {
+    byUserBookId.clear();
+    for (final d in docs) {
+      if (byKey[d.key] case final b?) byUserBookId[d.bookId] = b;
+    }
+  }
+
+  /// The real book behind an engine book id (a notes book: its book; a user
+  /// document: the app's book of that key).
+  CatalogBook? of(int bookId) =>
+      byUserBookId[bookId] ?? byId[isVirtualId(bookId) ? bookId - noteIdBase : bookId];
+
+  static bool _under(String facet, String filter) {
+    if (filter == '/' || filter.isEmpty) return true;
+    final f = filter.endsWith('/') ? filter.substring(0, filter.length - 1) : filter;
+    return facet == f || facet.startsWith('$f/');
+  }
+
+  /// The engine book filter for the app's facets: null = every book. The
+  /// category facets are OR-ed; dimension facets (author / era / base)
+  /// narrow them (OR within the dimensions). Notes books follow their book.
+  /// Hidden library books ([hidden]) are left out, with their notes books.
+  List<int>? booksFor(List<String> facets, {HiddenLibrarySelection hidden = const HiddenLibrarySelection()}) {
+    final cats = FacetHelper.categoryFacetsOf(facets);
+    final dims = FacetHelper.dimensionFacetsOf(facets);
+    final skip = hiddenBookIds(hidden);
+    final all = dims.isEmpty && (cats.isEmpty || cats.any((c) => c == '/' || c.isEmpty));
+    if (all && skip.isEmpty) return null;
+    final ids = <int>[];
+    bool matches(List<String> f) {
+      if (all) return true;
+      final catOk = cats.isEmpty || cats.any((c) => f.any((x) => !FacetHelper.isDimensionFacet(x) && _under(x, c)));
+      final dimOk = dims.isEmpty || dims.any((d) => f.any((x) => _under(x, d)));
+      return catOk && dimOk;
+    }
+
+    for (final e in byId.entries) {
+      if (skip.contains(e.key)) continue;
+      if (matches(e.value.facets)) ids..add(e.key)..add(noteIdBase + e.key);
+    }
+    // user documents: the same facets as the old engine indexed with them
+    for (final e in byUserBookId.entries) {
+      if (matches(e.value.facets)) ids.add(e.key);
+    }
+    return ids;
+  }
+}
+
+/// The open seforim-engine backend (one per app run).
+class SeforimBackend {
+  SeforimBackend._();
+  static final instance = SeforimBackend._();
+
+  /// Index build / update progress for the UI (null when idle).
+  final progress = ValueNotifier<IndexBuildProgress?>(null);
+
+  Future<(SeforimLibrary, BookCatalog)>? _opening;
+
+  /// The index options: positions (word distance, relevance) and the marks
+  /// kept (Otzaria's nikud / te'amim matching runs as vocalized walks).
+  static const indexOptions = IndexOptions(positions: true, keepMarks: true);
+
+  /// Otzaria's search lexicons (the app's own assets), loaded with the
+  /// engine: Aramaic translation, acronyms, the magic dictionary.
+  TranslationLexicon? translations;
+  AcronymLexicon? acronyms;
+  LexicalDictionary? magicDictionary;
+
+  /// Each official book's generation order (Otzaria's generation sort).
+  Map<int, int> generations = const {};
+  int _generation = 0;
+
+  static Future<String> indexDir() async => p.join(p.dirname(await AppPaths.getIndexPath()), 'seforim_index');
+
+  /// The user index (documents outside the official library), beside it.
+  /// The library index is never written by user documents.
+  static Future<String> userIndexDir() async =>
+      p.join(p.dirname(await AppPaths.getIndexPath()), 'seforim_user_index');
+
+  /// The user's economy indexing choice (TantivyDataProvider sets it): the
+  /// user index writer then runs one thread at background priority.
+  bool economyIndexing = false;
+
+  /// The indexing run's engine calls on this backend (user documents to the
+  /// user index; official books stay with the library index).
+  Future<SeforimIndexWriteEngine> indexWriter() async {
+    final (_, catalog) = await (_opening ?? _start());
+    return _writer ??= SeforimIndexWriteEngine(
+      _UserIndexOfBackend(this),
+      // the catalogue of the LATEST open: the writer outlives a reopen (a DB
+      // change), and the indexed books read after it must be the new ones
+      libraryKeys: () => [for (final b in (_catalog ?? catalog).byId.values) b.key],
+      onLibraryBookChanged: () => _libraryChanged = true,
+      onRollback: () => _libraryChanged = false,
+      economy: () => economyIndexing,
+      // the text hash the change detector compares (IndexingRepository.libraryFingerprint)
+      libraryTextFingerprint: (b) => libraryBookContentFingerprint(
+        source: b.source,
+        bookId: b.bookId,
+        dbTitle: b.dbTitle,
+        attachedSlug: b.attachedSlug,
+      ),
+    );
+  }
+
+  SeforimIndexWriteEngine? _writer;
+  bool _libraryChanged = false;
+
+  /// After an indexing commit: a changed official book (a library update)
+  /// closes the library once the indexing run is over; reopening applies the
+  /// per-book update (buildOrUpdateIndex by contentHash + background merge).
+  /// Never mid-run: the run's later commits would wait for the update.
+  void afterCommit() {
+    if (!_libraryChanged) return;
+    final indexing = TantivyDataProvider.instance.isIndexing;
+    if (indexing.value) {
+      void onDone() {
+        if (indexing.value) return;
+        indexing.removeListener(onDone);
+        afterCommit();
+      }
+
+      indexing.addListener(onDone);
+      return;
+    }
+    _libraryChanged = false;
+    unawaited(close().then((_) => operations()).then((_) {},
+        onError: (Object e) => debugPrint('seforim: library update failed: $e')));
+  }
+
+  /// seforim.db is closed for an external write: nothing may open it.
+  bool _held = false;
+
+  /// Deletes every user document (the index's clear); the next open makes
+  /// an empty user index.
+  Future<void> clearUserIndex() async {
+    await close();
+    final d = Directory(await userIndexDir());
+    if (d.existsSync()) await d.delete(recursive: true);
+  }
+
+  /// The app is about to close / replace seforim.db (library update, import,
+  /// exit): release the engine and the app connection it reads.
+  Future<void> holdForExternalWrite() {
+    _held = true;
+    _openBeforeHold |= _opening != null;
+    return close();
+  }
+
+  /// Whether the library was open (in use) when the hold began.
+  bool _openBeforeHold = false;
+
+  /// seforim.db is open again: when the library was open before the hold, update the
+  /// library index (per-book by contentHash + background merge) and reopen.
+  /// [reopened] false: the app keeps the DB closed (a failed replace).
+  void releaseExternalWriteHold({required bool reopened}) {
+    _held = false;
+    final wasOpen = _openBeforeHold;
+    _openBeforeHold = false;
+    if (!reopened || !wasOpen) return;
+    unawaited(operations().then((_) {}, onError: (Object e) => debugPrint('seforim: reopen after a DB change failed: $e')));
+  }
+
+  /// The search operations on the seforim engine; opens (and on first run
+  /// builds) the index.
+  Future<SeforimSearchEngineOperations> operations() async {
+    final (lib, catalog) = await (_opening ?? _start());
+    return SeforimSearchEngineOperations(lib, catalog, 'seforim:$_generation');
+  }
+
+  /// The open library and its catalogue (opens, and on first run builds, the
+  /// index): the semantic backend's engine.
+  Future<(SeforimLibrary, BookCatalog)> library() => _opening ?? _start();
+
+  /// Bumped whenever the library is reopened: sessions over an older one end.
+  int get generation => _generation;
+
+  /// Bumped by [close]: an open still running when it closed discards its
+  /// result instead of making the closer wait for it.
+  int _openEpoch = 0;
+
+  Future<(SeforimLibrary, BookCatalog)> _open() async {
+    final epoch = _openEpoch;
+    void check() {
+      if (epoch != _openEpoch) throw StateError('seforim: closed while opening');
+    }
+
+    try {
+      if (_held) throw StateError('seforim.db is held for an external write');
+      final dbPath = DatabaseConstants.getDatabasePath();
+      if (!File(dbPath).existsSync()) throw StateError('seforim.db not found');
+      final dir = await indexDir();
+      await for (final p in SeforimLibrary.buildOrUpdateIndex(appSeforimOpener(dbPath), dir, options: indexOptions)) {
+        progress.value = p;
+        if (p.stage == IndexBuildStage.indexing && p.done % 500000 < 1000) {
+          debugPrint('seforim index: $p');
+        }
+      }
+      progress.value = null;
+      check();
+      _generation++;
+      // searches read seforim.db through the app's own connection
+      final source = await openAppSeforimDataSource();
+      final userDir = await userIndexDir();
+      final fresh = !await Directory(userDir).exists() || await Directory(userDir).list().isEmpty;
+      final SeforimLibrary lib;
+      try {
+        lib = await SeforimLibrary.open(dir,
+            source: source,
+            closeSource: true,
+            userIndexDir: userDir,
+            createUserIndex: fresh);
+      } catch (_) {
+        source.close();
+        rethrow;
+      }
+      final BookCatalog catalog;
+      try {
+        await _applyAppOrder(lib, dir);
+        await _loadLexicons();
+        catalog = await BookCatalog.load();
+        catalog.attachUserDocuments(await lib.documents());
+      } catch (_) {
+        // an open that fails half-way holds nothing (the index files stay free)
+        await lib.close();
+        rethrow;
+      }
+      if (epoch != _openEpoch) {
+        await lib.close();
+        check();
+      }
+      _catalog = catalog;
+      return (lib, catalog);
+    } catch (_) {
+      progress.value = null;
+      if (epoch == _openEpoch) _opening = null;
+      rethrow;
+    }
+  }
+
+  /// The app's own catalogue order (IndexingRepository.buildBookOrder, what
+  /// the Rust engine gets through setBookOrder) differs from seforim.db's:
+  /// the index is re-sorted into it once (one merge, stamped), so catalogue
+  /// results come in the app's order. Also takes the generation order.
+  Future<void> _applyAppOrder(SeforimLibrary lib, String dir) async {
+    final entries = await IndexingRepository.buildBookOrder(await DataRepository.instance.library);
+    final byOrder = <(int, int)>[];
+    final gens = <int, int>{};
+    for (final e in entries) {
+      if (!e.filePath.startsWith('id:')) continue;
+      final id = int.tryParse(e.filePath.substring(3));
+      if (id == null) continue;
+      byOrder.add((e.catalogueOrder, id));
+      gens[id] = e.generationOrder;
+      gens[noteIdBase + id] = e.generationOrder;
+    }
+    byOrder.sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2));
+    generations = gens;
+    final order = [for (final (_, id) in byOrder) ...[id, noteIdBase + id]];
+    final stamp = File(p.join(dir, 'app_order.stamp'));
+    // Object.hashAll is seeded per run: a stamp of it never matched, so every
+    // start re-sorted the whole index (minutes before the first search).
+    final want = '${order.length}:${stableOrderHash(order)}:${lib.source.fingerprint()}';
+    if (stamp.existsSync() && stamp.readAsStringSync() == want) return;
+    progress.value = const IndexBuildProgress(IndexBuildStage.merging, 0, 0, message: 'app order');
+    await lib.resort(order);
+    stamp.writeAsStringSync(want);
+    progress.value = null;
+  }
+
+  Future<void> _loadLexicons() async {
+    try {
+      translations ??= TranslationLexicon.parse(await rootBundle.loadString('assets/dictionary.json'));
+    } catch (e) {
+      debugPrint('seforim: translation lexicon unavailable: $e');
+    }
+    try {
+      acronyms ??= AcronymLexicon.parse(await rootBundle.loadString('assets/search_acronyms.json'));
+    } catch (e) {
+      debugPrint('seforim: acronym lexicon unavailable: $e');
+    }
+    try {
+      magicDictionary ??= openAppLexicalDictionary(await AppPaths.getMagicDictionaryPath());
+    } catch (e) {
+      debugPrint('seforim: magic dictionary unavailable: $e');
+    }
+  }
+
+  /// Releases the engine's caches (issue #40) when the library is open.
+  Future<void> releaseMemoryIfOpen() async {
+    final o = _opening;
+    if (o == null) return;
+    final ready = _ready[o];
+    if (ready != null) await ready.$1.worker.releaseMemory();
+  }
+
+  /// Closes the engine (a DB change: the next search updates and reopens).
+  Future<void> close() async {
+    final o = _opening;
+    _opening = null;
+    _openEpoch++;
+    if (o == null) return;
+    // an open still running closes its own result (never waited for here:
+    // it may be building the index, or waiting for seforim.db to reopen)
+    final (SeforimLibrary, BookCatalog)? ready = _ready[o];
+    if (ready != null) await ready.$1.close();
+  }
+
+  /// The catalogue of the last finished open (the index writer's library keys).
+  BookCatalog? _catalog;
+
+  /// Opens that finished, by their future (what [close] may close now).
+  final _ready = Expando<(SeforimLibrary, BookCatalog)>();
+
+  Future<(SeforimLibrary, BookCatalog)> _start() {
+    final f = _open();
+    _opening = f;
+    f.then<void>((v) {
+      _ready[f] = v;
+    }, onError: (Object _) {});
+    return f;
+  }
+}
+
+/// The user index of the backend's open library; a commit also refreshes
+/// the result catalogue's document map.
+class _UserIndexOfBackend implements UserIndexStore {
+  _UserIndexOfBackend(this._backend);
+  final SeforimBackend _backend;
+
+  Future<(SeforimLibrary, BookCatalog)> get _lib => _backend._opening ?? _backend._start();
+
+  @override
+  Future<List<UserDocumentInfo>> documents() async => (await _lib).$1.documents();
+
+  @override
+  Future<int> updateUserDocuments({
+    List<UserDocument> put = const [],
+    List<String> delete = const [],
+    bool merge = true,
+    bool economy = false,
+  }) async {
+    final (lib, catalog) = await _lib;
+    final n = await lib.updateUserDocuments(
+      put: put,
+      delete: delete,
+      merge: merge,
+      threads: economy ? economyIndexingThreads : 0,
+      lowPriority: economy,
+    );
+    catalog.attachUserDocuments(await lib.documents());
+    _backend.afterCommit();
+    return n;
+  }
+}
+
+/// FNV-1a over [ids] (64-bit, wrapping): the same value in every run, unlike
+/// [Object.hashAll], so a stamp made of it survives a restart.
+@visibleForTesting
+String stableOrderHash(List<int> ids) {
+  var h = 0xcbf29ce484222325;
+  for (final id in ids) {
+    var v = id;
+    for (var i = 0; i < 8; i++) {
+      h ^= v & 0xff;
+      h *= 0x100000001b3;
+      v >>= 8;
+    }
+  }
+  String hex32(int x) => x.toRadixString(16).padLeft(8, '0');
+  return hex32(h >>> 32) + hex32(h & 0xffffffff);
+}

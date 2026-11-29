@@ -238,8 +238,7 @@ static bool IsCliInvocation(const std::vector<std::string>& args) {
   for (auto& c : cmd) {
     if (c == '_') c = '-';
   }
-  return EqualsIgnoreCase(cmd, "pack-plugin") || EqualsIgnoreCase(cmd, "info") ||
-         EqualsIgnoreCase(cmd, "build-release-index");
+  return EqualsIgnoreCase(cmd, "pack-plugin") || EqualsIgnoreCase(cmd, "info");
 }
 
 // Case-insensitive check whether `s` ends with `suffix` (ASCII only).

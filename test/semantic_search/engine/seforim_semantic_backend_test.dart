@@ -4,7 +4,6 @@
 // the mappings, the failures and the cancellation are the backend's own.
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/semantic_search/engine/seforim_semantic_backend.dart';
@@ -79,9 +78,8 @@ class FakePort implements SeforimSemanticPort {
   Map<int, String> texts_ = {};
   List<int>? Function(List<String> facets) books = (_) => null;
   Object? failure;
-  final mapped = <(String, int, int)>[];
+  final opened = <String>[];
   final loaded = <(String, String, String)>[];
-  List<String> setBookNames = const ['id:1', 'id:2', 'x:3'];
   bool vectorsClosed = false, embedderUnloaded = false;
   Completer<void>? pause;
   se.SemanticStatus statusValue = se.SemanticStatus.of(null, modelLoaded: false);
@@ -92,6 +90,7 @@ class FakePort implements SeforimSemanticPort {
   @override
   Future<se.VectorSetInfo> openVectors(String dir) async {
     if (failure case final f?) throw f;
+    opened.add(dir);
     return const se.VectorSetInfo(
       path: 'v',
       generation: 1,
@@ -148,21 +147,6 @@ class FakePort implements SeforimSemanticPort {
   }
 
   @override
-  Future<List<String>> setBooks(String dir, se.VectorSetInfo info) async => setBookNames;
-
-  @override
-  Stream<SemanticBookRows> bookRows(List<int> bookIds) => Stream.fromIterable([
-    for (final b in bookIds)
-      SemanticBookRows(b, b == 2 ? const [] : [10 * b], b == 2 ? const [] : [Uint8List(1)], const []),
-  ]);
-
-  @override
-  Future<se.VectorBookVerify> mapBook(String name, SemanticBookRows rows, int chunkingIdentity) async {
-    mapped.add((name, rows.bookId, chunkingIdentity));
-    return const se.VectorBookVerify(1, 1, 1, 0, 0);
-  }
-
-  @override
   Future<void> loadEmbedder(String modelDir, String ortLibrary, String graphFile) async =>
       loaded.add((modelDir, ortLibrary, graphFile));
 
@@ -214,6 +198,15 @@ class FakePort implements SeforimSemanticPort {
   Future<Map<int, SemanticLineText>> texts(List<int> lineIds) async => {
     for (final id in lineIds) id: SemanticLineText(texts_[id] ?? 'line $id'),
   };
+
+  /// The engine's line hash stand-in: equal texts, equal hashes.
+  @override
+  Future<Map<int, int>> lineHashes(List<int> lineIds) async {
+    hashesAsked.add(lineIds);
+    return {for (final id in lineIds) id: (texts_[id] ?? 'line $id').hashCode | 1};
+  }
+
+  final hashesAsked = <List<int>>[];
 
   @override
   SemanticSnippetPainter painter(String query, {required bool exact}) => FakePainter();
@@ -323,7 +316,7 @@ void main() {
     setUp(() async => dir = await Directory.systemTemp.createTemp('seforim-semantic-'));
     tearDown(() async => dir.delete(recursive: true));
 
-    test('maps every id:N book of the set with its rows and loads the query model', () async {
+    test('maps nothing (the engine resolves hits lazily) and loads the query model', () async {
       final model = File('${dir.path}/query.int8.onnx')..writeAsStringSync('x');
       final ort = File('${dir.path}/ort.dll')..writeAsStringSync('x');
       await backend.open(
@@ -334,8 +327,7 @@ void main() {
           onnxRuntimePath: ort.path,
         ),
       );
-      // book 2 has no rows, x:3 is not a library book
-      expect(port.mapped, [('id:1', 1, 7)]);
+      expect(port.opened, ['v']);
       expect(port.loaded.single.$2, ort.path);
       expect(port.loaded.single.$3, 'query.int8.onnx');
     });
@@ -447,15 +439,12 @@ void main() {
     expect(SeforimSemanticBackend.sessionEntriesForTest(s).map((e) => e.$1), [1, 2, 4, 10]);
   });
 
-  test('identical text: grouped by the line text hash; an empty line is its own', () {
-    final h1 = SeforimSemanticBackend.lineTextHash('<b>a</b>  b');
-    expect(h1, SeforimSemanticBackend.lineTextHash('a b'));
-    expect(SeforimSemanticBackend.lineTextHash('<br>'), 0);
+  test('identical text: grouped by the engine line hash; a line without one is its own', () {
     final s = SeforimSemanticBackend.newSessionForTest();
     SeforimSemanticBackend.admitWindow(s, [hit(1), hit(2), hit(3), hit(4)], SemanticGroupingMode.identicalText, {
-      1: h1,
-      2: SeforimSemanticBackend.lineTextHash('c'),
-      3: h1,
+      1: 11,
+      2: 22,
+      3: 11,
     });
     expect(entries(s), ['1:3', '2:', '4:']);
   });
@@ -468,6 +457,7 @@ void main() {
     expect(r.results.first.mergedCount, 2);
     expect(r.results.first.merged.single.id.toInt(), 3);
     expect(r.groupCount, 2);
+    expect(port.hashesAsked.single, [1, 2, 3]);
   });
 
   test('search: cancelling stops the step through the engine token', () async {

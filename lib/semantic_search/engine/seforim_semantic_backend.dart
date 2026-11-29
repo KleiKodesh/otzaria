@@ -2,10 +2,13 @@
 // (seforim_search). The engine opens Otzaria's downloaded vector set
 // read-only, scans it, and fuses it with its lexical side (Otzaria's hybrid
 // session, Otzaria's former search engine 7.2.0 `search_semantic`); this backend does
-// the host's part of Otzaria's session, as the engine's README assigns it:
-// mapping each book of the set onto seforim.db lines (with Otzaria's text
-// check), loading the query model, the session per request (the window grown
-// as Otzaria grows it, grouped by (book, section) or by the line text's hash,
+// the host's part of Otzaria's session, as the engine's README assigns it.
+// Opening a set maps nothing: the engine resolves each search's hits lazily
+// by its chunk key column (Otzaria's semantic resolver) and asks for the
+// rows it needs (`need_rows`), which come from seforim.db on one long-lived
+// helper isolate ([SemanticRowsReader]). This backend loads the query model,
+// runs the session per request (the window grown as Otzaria grows it,
+// grouped by (book, section) or by the engine's line hash,
 // a group admitted only when neither its key nor its line is held), titles,
 // references and text status from SQLite, and the snippet painting with the
 // engine's index highlight matchers.
@@ -22,6 +25,7 @@ import 'package:otzaria/search/seforim/app_seforim_db.dart'
     show openAppSeforimConnection;
 import 'package:otzaria/search/seforim/seforim_backend.dart'
     show BookCatalog, SeforimBackend;
+import 'package:otzaria/search/seforim/semantic_rows_reader.dart';
 import 'package:otzaria/search/utils/facet_helper.dart' show FacetHelper;
 import 'package:otzaria/semantic_search/engine/seforim_vector_install.dart';
 import 'package:otzaria/semantic_search/engine/semantic_engine_backend.dart';
@@ -39,7 +43,8 @@ const int kMaxSemanticCandidateWindow = 10000;
 /// Otzaria's `HighlightConfig::default().max_chars`: the snippet budget.
 const int kSemanticSnippetBudget = 800;
 
-/// One book's rows for the vector text check ([se.SemanticIndex.mapVectorBookRows]).
+/// One book's raw rows and notes (coverage, compaction's live keys, a short
+/// hit's context lines).
 class SemanticBookRows {
   const SemanticBookRows(this.bookId, this.lineIds, this.rows, this.notes);
   final int bookId;
@@ -101,16 +106,6 @@ abstract interface class SeforimSemanticPort {
   Future<se.SemanticStatus> status();
   Future<se.VectorsDirInfo> dirInfo(String dir);
 
-  /// The book names of the open set (`id:<bookId>` for a library book).
-  Future<List<String>> setBooks(String dir, se.VectorSetInfo info);
-
-  /// The books' raw rows and notes, book by book.
-  Stream<SemanticBookRows> bookRows(List<int> bookIds);
-  Future<se.VectorBookVerify> mapBook(
-    String name,
-    SemanticBookRows rows,
-    int chunkingIdentity,
-  );
   Future<void> loadEmbedder(String modelDir, String ortLibrary, String graphFile);
   Future<void> unloadEmbedder();
   /// Compacts the set; [liveLibraryVersion] (Otzaria's): the library version
@@ -126,6 +121,10 @@ abstract interface class SeforimSemanticPort {
   Future<SemanticHybridSessionPort> hybrid(String query, se.HybridOptions options);
   Future<Map<int, SemanticLinePlace>> places(List<(int lineId, int bookId)> lines);
   Future<Map<int, SemanticLineText>> texts(List<int> lineIds);
+
+  /// Each line's hash in the engine's index (Otzaria's `lineHash`, 0 = none):
+  /// what identical-text grouping keys on.
+  Future<Map<int, int>> lineHashes(List<int> lineIds);
   SemanticSnippetPainter painter(String query, {required bool exact});
 
   /// The passage target of each highlight target (null: its line is gone).
@@ -228,19 +227,9 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
     await _closeSessions();
     _epoch++;
     _vectorsDir = null;
-    final info = await _port.openVectors(request.vectorsDir);
+    // maps nothing: the engine resolves hits lazily (its chunk key column)
+    await _port.openVectors(request.vectorsDir);
     _chunkingIdentity = chunkingIdentityOf(request.modelIdentityJson);
-    // every book of the set onto seforim.db's lines, with Otzaria's text check
-    final names = await _port.setBooks(request.vectorsDir, info);
-    final byId = <int, String>{};
-    for (final name in names) {
-      final id = bookIdOfVectorName(name);
-      if (id != null) byId[id] = name;
-    }
-    await for (final rows in _port.bookRows(byId.keys.toList())) {
-      if (rows.lineIds.isEmpty) continue;
-      await _port.mapBook(byId[rows.bookId]!, rows, _chunkingIdentity);
-    }
     await _loadModel(request);
     _vectorsDir = request.vectorsDir;
     return mapStatus(await _port.status());
@@ -356,7 +345,7 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
       final window = requested > kMaxSemanticCandidateWindow ? kMaxSemanticCandidateWindow : requested;
       final w = await session.engine.window(window, cancel: token);
       final hashes = request.grouping == SemanticGroupingMode.identicalText
-          ? await _textHashes([for (final h in w.hits) h.lineId])
+          ? await _port.lineHashes([for (final h in w.hits) h.lineId])
           : const <int, int>{};
       // the window's groups, single lines included (Otzaria counts its grouped window)
       session.groupCount = admitWindow(session, w.hits, request.grouping, hashes);
@@ -536,14 +525,6 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
     for (final e in (session as _Session).entries) (e.hit.lineId, [for (final s in e.siblings) s.lineId]),
   ];
 
-  Future<Map<int, int>> _textHashes(List<int> lineIds) async {
-    final texts = await _port.texts(lineIds);
-    return {
-      for (final MapEntry(key: id, value: t) in texts.entries)
-        if (t.text != null) id: lineTextHash(t.text!),
-    };
-  }
-
   SemanticLinePlace _unknownPlace(se.FusedHit h) =>
       SemanticLinePlace(title: '', reference: '', filePath: 'id:${h.bookId}', segment: 0);
 
@@ -689,12 +670,6 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
     _ => SemanticFailureKind.internal,
   };
 
-  /// `id:<bookId>` -> the book id; null for any other set book name.
-  static int? bookIdOfVectorName(String name) {
-    final m = RegExp(r'^id:(\d+)$').firstMatch(name);
-    return m == null ? null : int.parse(m.group(1)!);
-  }
-
   /// The model identity's `chunking_identity`; 0 (= the set's) when absent.
   static int chunkingIdentityOf(String modelIdentityJson) {
     try {
@@ -704,32 +679,6 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
     } on FormatException {
       return 0;
     }
-  }
-
-  /// The line's text hash for identical-text grouping: FNV-1a 64 of its
-  /// plain text (tags as spaces, whitespace collapsed), 0 for an empty line
-  /// (the engine's `line_hash`, which its duplicate penalty uses).
-  static int lineTextHash(String html) {
-    final out = StringBuffer();
-    var inTag = false;
-    for (final c in html.runes) {
-      if (c == 0x3C) {
-        inTag = true;
-      } else if (c == 0x3E && inTag) {
-        inTag = false;
-        out.write(' ');
-      } else if (!inTag) {
-        out.writeCharCode(c);
-      }
-    }
-    final plain = out.toString().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).join(' ');
-    if (plain.isEmpty) return 0;
-    var h = -3750763034362895579; // 0xcbf29ce484222325
-    for (final b in utf8.encode(plain)) {
-      h ^= b;
-      h *= 0x100000001b3;
-    }
-    return h == 0 ? 1 : h;
   }
 
   static String defaultOnnxRuntimeLibrary() => Platform.isWindows
@@ -891,41 +840,6 @@ class SeforimLibraryPort implements SeforimSemanticPort {
   @override
   Future<se.VectorsDirInfo> dirInfo(String dir) async => se.readVectorsDirInfo(dir);
 
-  @override
-  Future<List<String>> setBooks(String dir, se.VectorSetInfo info) async {
-    final files = <String>[];
-    if (File(dir).existsSync()) {
-      files.add(dir);
-    } else {
-      for (final s in info.segments) {
-        final name = p.basename(s.file);
-        final hit = [s.file, p.join(dir, s.file), p.join(dir, 'segments', name)].where((f) => File(f).existsSync());
-        if (hit.isNotEmpty) files.add(hit.first);
-      }
-    }
-    final names = <String>{};
-    for (final f in files) {
-      for (final b in se.readOxvInfo(f).books) {
-        names.add(b.name);
-      }
-    }
-    return names.toList();
-  }
-
-  @override
-  Stream<SemanticBookRows> bookRows(List<int> bookIds) async* {
-    final dbPath = DatabaseConstants.getDatabasePath();
-    // read off this isolate, a batch of books at a time (the app's own
-    // read-only connection on the helper isolate)
-    for (var i = 0; i < bookIds.length; i += 32) {
-      final batch = bookIds.sublist(i, i + 32 > bookIds.length ? bookIds.length : i + 32);
-      final rows = await Isolate.run(() => readBookRows(dbPath, batch));
-      for (final r in rows) {
-        yield r;
-      }
-    }
-  }
-
   /// The books' raw rows (`lineIndex, id` order) and their `line_note` rows
   /// with a body (`lineIndex, noteIndex` order), from seforim.db at [dbPath].
   static List<SemanticBookRows> readBookRows(String dbPath, List<int> bookIds) {
@@ -981,10 +895,6 @@ class SeforimLibraryPort implements SeforimSemanticPort {
         ? '﻿${utf8.decode(bytes.sublist(3), allowMalformed: true)}'
         : utf8.decode(bytes, allowMalformed: true);
   }
-
-  @override
-  Future<se.VectorBookVerify> mapBook(String name, SemanticBookRows rows, int chunkingIdentity) async =>
-      (await _lib).$1.worker.mapVectorBookRows(name, rows.bookId, rows.lineIds, rows.rows, rows.notes, chunkingIdentity);
 
   @override
   Future<void> loadEmbedder(String modelDir, String ortLibrary, String graphFile) async {
@@ -1060,9 +970,23 @@ class SeforimLibraryPort implements SeforimSemanticPort {
   @override
   Future<List<int>?> booksFor(List<String> facets) async => (await _lib).$2.booksFor(facets, hidden: const HiddenLibraryStore().load());
 
+  /// The rows the engine's semantic resolver asks for, read from seforim.db
+  /// on one long-lived helper isolate (the app's sqlite, never the UI isolate).
+  final SemanticRowsReader _rows = SemanticRowsReader.instance;
+
   @override
   Future<SemanticHybridSessionPort> hybrid(String query, se.HybridOptions options) async =>
-      _AsyncSession(await (await _lib).$1.hybridSearch(query, options: options));
+      _AsyncSession(await (await _lib).$1.hybridSearch(query, options: options, rows: _rows.read));
+
+  @override
+  Future<Map<int, int>> lineHashes(List<int> lineIds) async {
+    if (lineIds.isEmpty) return const {};
+    final hashes = await (await _lib).$1.worker.lineHashes(lineIds);
+    return {
+      for (var i = 0; i < lineIds.length; i++)
+        if (hashes[i] != 0) lineIds[i]: hashes[i],
+    };
+  }
 
   @override
   Future<Map<int, SemanticLinePlace>> places(List<(int, int)> lines) async {

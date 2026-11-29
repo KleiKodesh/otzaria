@@ -29,6 +29,7 @@ import 'app_seforim_db.dart';
 import 'seforim_index_writer.dart';
 
 import 'seforim_search_engine_operations.dart';
+import 'semantic_rows_reader.dart';
 
 /// One indexed book as the app knows it.
 class CatalogBook {
@@ -413,6 +414,8 @@ class SeforimBackend {
     final o = _opening;
     _opening = null;
     _openEpoch++;
+    // the semantic resolver's rows reader holds a seforim.db connection
+    await SemanticRowsReader.instance.close();
     if (o == null) return;
     // an open still running closes its own result (never waited for here:
     // it may be building the index, or waiting for seforim.db to reopen)

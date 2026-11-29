@@ -1,0 +1,153 @@
+name: Seforim engine live test
+
+# seforim-engine branch: runs integration_test/seforim_live_test.dart on Windows
+# against the full seforim.db. The engine library is built here with cargo from
+# a checkout of KleiKodesh/SeforimLibrarySearchEngine (the pinned prebuilt
+# release may not exist yet) and handed to the seforim_search build hook as
+# `source: file`. The first start builds the library index; the test logs each
+# stage. Results are printed into the log (artifacts are not read back).
+
+on:
+  workflow_dispatch:
+    inputs:
+      engine_ref:
+        description: SeforimLibrarySearchEngine ref to build
+        default: master
+      db_tag:
+        description: Otzaria/SeforimLibrary seforim.db release
+        default: v37-20261105163520
+      only:
+        description: LIVE_ONLY (comma-separated scenario prefixes; empty = all)
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seforim-live-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    runs-on: windows-latest
+    timeout-minutes: 300
+    env:
+      UseMultiToolTask: 'true'
+      EnforceProcessCountAcrossBuilds: 'true'
+      CMAKE_BUILD_PARALLEL_LEVEL: '4'
+      PYTHONUTF8: '1'
+      CI: 'true'
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+    steps:
+      - name: Checkout app
+        uses: actions/checkout@v4
+
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          repository: KleiKodesh/SeforimLibrarySearchEngine
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+
+      - name: Build the engine library (cargo, release)
+        shell: bash
+        working-directory: engine
+        run: |
+          set -o pipefail
+          nproc
+          start=$(date +%s)
+          cargo build --release --locked -p engine-ffi 2>&1 | tee ../engine-build.log
+          code=${PIPESTATUS[0]}
+          echo "ENGINE BUILD exit=$code in $(( ($(date +%s) - start) / 60 )) min"
+          ls -l target/release/seforim_search_native.dll
+          exit $code
+
+      - name: seforim.db cache
+        uses: actions/cache@v4
+        with:
+          path: C:/live/data/seforim-schema7.db.zst
+          key: seforim-db-${{ inputs.db_tag }}
+
+      - name: Download seforim.db into the app's default library folder
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p C:/live/data
+          python -I engine/tools/bench/get_db.py C:/live/data --tag "${{ inputs.db_tag }}" 2>&1 | tee get_db.log
+          db=$(tail -1 get_db.log | tr -d '\r')
+          books="$APPDATA/otzaria/books"
+          mkdir -p "$books"
+          mv "$db" "$books/seforim.db"
+          ls -l "$books"
+
+      - name: Point the app at the engine checkout and the cargo-built library
+        shell: bash
+        run: |
+          python -I - <<'PY'
+          import re, pathlib
+          root = pathlib.Path('pubspec.yaml')
+          text = root.read_text(encoding='utf-8')
+          dll = pathlib.Path('engine/target/release/seforim_search_native.dll').resolve().as_posix()
+          old = "    seforim_search:\n      source: prebuilt\n"
+          assert old in text, 'hook user-define not found'
+          root.write_text(text.replace(old, f"    seforim_search:\n      source: file\n      path: {dll}\n"), encoding='utf-8')
+          lines = text.splitlines()
+          start = lines.index('dependency_overrides:')
+          block = [lines[start]]
+          for line in lines[start + 1:]:
+              if line and not line[0].isspace() and not line.startswith('#'):
+                  break
+              block.append(line)
+          block += ['  seforim_search:', '    path: engine/dart/seforim_search']
+          pathlib.Path('pubspec_overrides.yaml').write_text('\n'.join(block) + '\n', encoding='utf-8')
+          print('pubspec_overrides.yaml:', len(block), 'lines')
+          PY
+          grep -n -A3 "^    seforim_search:" pubspec.yaml | sed 's/[^ -~]/?/g'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.7
+          cache: true
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          flutter pub get
+
+      - name: Live test
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p C:/live/out
+          start=$(date +%s)
+          flutter test integration_test/seforim_live_test.dart -d windows --timeout none \
+            --dart-define=LIVE_OUT=C:/live/out --dart-define=LIVE_ONLY="${{ inputs.only }}" 2>&1 \
+            | sed 's/[^ -~]/?/g' | tee C:/live/out/flutter_test.log
+          code=${PIPESTATUS[0]}
+          echo "LIVE TEST exit=$code in $(( ($(date +%s) - start) / 60 )) min"
+          exit $code
+
+      - name: Live log
+        if: always()
+        shell: bash
+        run: |
+          f=C:/live/out/live_test.log
+          if [ -f "$f" ]; then sed 's/[^ -~]/?/g' "$f"; else echo "no live_test.log"; fi
+          ls -l C:/live/out || true
+          index="$APPDATA/otzaria"
+          du -sh "$index"/* 2>/dev/null | sed 's/[^ -~]/?/g' || true

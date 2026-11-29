@@ -28,6 +28,9 @@ import 'package:otzaria/navigation/bloc/navigation_bloc.dart';
 import 'package:otzaria/navigation/bloc/navigation_event.dart';
 import 'package:otzaria/navigation/bloc/navigation_state.dart';
 import 'package:otzaria/search/models/search_configuration.dart';
+import 'package:otzaria/search/seforim/seforim_backend.dart';
+import 'package:otzaria/search_feedback/search_feedback_service.dart';
+import 'package:otzaria/semantic_search/repository/semantic_search_repository.dart';
 import 'package:otzaria/search/seforim/request_translation.dart' show OtzariaOption;
 import 'package:otzaria/search/view/tantivy_search_results.dart';
 import 'package:otzaria/semantic_search/bloc/semantic_results_state.dart';
@@ -44,6 +47,7 @@ import 'package:otzaria/tabs/models/text_tab.dart';
 import 'package:otzaria/text_book/bloc/text_book_state.dart';
 import 'package:otzaria/text_book/view/text_book_search_screen.dart';
 import 'package:path/path.dart' as p;
+import 'package:seforim_search/seforim_db.dart' show IndexBuildProgress, IndexBuildStage;
 
 const _out = String.fromEnvironment('LIVE_OUT');
 const _only = String.fromEnvironment('LIVE_ONLY');
@@ -83,7 +87,7 @@ void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
-  testWidgets('seforim live', timeout: const Timeout(Duration(minutes: 40)), (tester) async {
+  testWidgets('seforim live', timeout: const Timeout(Duration(minutes: 230)), (tester) async {
     final out = Directory(_out.isEmpty ? p.join(Directory.systemTemp.path, 'seforim_live') : _out);
     await out.create(recursive: true);
     _log = File(p.join(out.path, 'live_test.log')).openWrite();
@@ -147,15 +151,47 @@ void main() {
       log('=== $name -> ${results[name]}');
     }
 
+    // The app installs its own error handlers (main.dart _installGlobalErrorHandlers);
+    // the test binding requires its own back when the test ends.
+    final savedOnError = FlutterError.onError;
+    final savedPlatformOnError = ui.PlatformDispatcher.instance.onError;
+    final index = _IndexMonitor(log);
+    try {
+    log('runner: processors=${Platform.numberOfProcessors} (the engine picks its indexing thread count; not reported to the app)');
     app.main(const []);
     final boot = Stopwatch()..start();
+    var lastBootLog = 0;
     await waitFor(
-      () => find.byType(App).evaluate().isNotEmpty &&
-          StartupTimeline.instance.toJson()['revealMs'] != null,
+      () {
+        if (boot.elapsedMilliseconds - lastBootLog >= 30000) {
+          lastBootLog = boot.elapsedMilliseconds;
+          log('waiting for reveal: ${_fmtMs(boot.elapsedMilliseconds)} ${index.status()}');
+        }
+        return find.byType(App).evaluate().isNotEmpty &&
+            StartupTimeline.instance.toJson()['revealMs'] != null;
+      },
       'app window',
-      timeout: const Duration(minutes: 5),
+      timeout: const Duration(minutes: 150),
+      onTimeout: index.status,
     );
     log('app revealed after ${boot.elapsedMilliseconds} ms, timeline ${StartupTimeline.instance.toJson()['revealMs']} ms');
+    // the library index (built on first run): wait for it with progress
+    final open = Stopwatch()..start();
+    var opened = false;
+    unawaited(SeforimBackend.instance.library().then((_) => opened = true, onError: (Object e) {
+      log('library open failed: $e');
+      opened = true;
+    }));
+    var lastOpenLog = 0;
+    await waitFor(() {
+      if (open.elapsedMilliseconds - lastOpenLog >= 30000) {
+        lastOpenLog = open.elapsedMilliseconds;
+        log('waiting for the library index: ${_fmtMs(open.elapsedMilliseconds)} ${index.status()}');
+      }
+      return opened;
+    }, 'library index', timeout: const Duration(minutes: 150), onTimeout: index.status);
+    index.finish();
+    log('library open (index ready) ${_fmtMs(open.elapsedMilliseconds)} after reveal; since start ${_fmtMs(boot.elapsedMilliseconds)}');
     final context = tester.element(find.byType(App));
     final tabs = context.read<TabsBloc>();
     final nav = context.read<NavigationBloc>();
@@ -265,6 +301,26 @@ void main() {
     // 4. semantic
     await scenario('4_semantic', () async {
       await closeAll();
+      // model + vectors through the app's own download (consent first, as a user gives it)
+      final repo = SemanticSearchRepository.instance;
+      if (repo.availability.phase.name != 'ready') {
+        await SearchFeedbackService.instance.grant();
+        final dl = Stopwatch()..start();
+        var lastDl = 0;
+        var finished = false;
+        unawaited(repo.enableAndDownload().whenComplete(() => finished = true));
+        await waitFor(() {
+          if (dl.elapsedMilliseconds - lastDl >= 30000) {
+            lastDl = dl.elapsedMilliseconds;
+            final a = repo.availability;
+            log('semantic download: phase=${a.phase.name} progress=${a.progress} failure=${a.failure}');
+          }
+          return finished;
+        }, 'semantic download', timeout: const Duration(minutes: 60));
+        await repo.pendingJob;
+        final a = repo.availability;
+        log('semantic data: phase=${a.phase.name} failure=${a.failure} in ${_fmtMs(dl.elapsedMilliseconds)}');
+      }
       final tab = SemanticSearchTab(options: const SemanticQueryOptions(query: qSemantic), runOnFirstShow: true);
       nav.add(NavigateToScreen(Screen.reading));
       final sw = Stopwatch()..start();
@@ -283,6 +339,11 @@ void main() {
     await scenario('5_user_docs', () async {
       await closeAll();
       final dir = Directory(p.join(out.path, 'LiveTestUser'));
+      await dir.create(recursive: true);
+      final txt = File(p.join(dir.path, 'LiveTestText.txt'));
+      if (!txt.existsSync()) txt.writeAsStringSync('first line\nquokkatxtword second line\n');
+      final pdf = File(p.join(dir.path, 'LiveTestPdf.pdf'));
+      if (!pdf.existsSync()) pdf.writeAsBytesSync(_twoPagePdf('quokkapdfword'));
       final cf = context.read<CustomFoldersBloc>();
       final idx = context.read<IndexingBloc>();
       cf.add(AddCustomFolder(dir.path));
@@ -387,7 +448,102 @@ void main() {
     await closeAll();
     log('RESULTS');
     results.forEach((k, v) => log('  $k: $v'));
-    await _log.flush();
-    await _log.close();
+    } finally {
+      index.dispose();
+      FlutterError.onError = savedOnError;
+      ui.PlatformDispatcher.instance.onError = savedPlatformOnError;
+      await _log.flush();
+      await _log.close();
+    }
   });
+}
+
+String _fmtMs(int ms) => ms < 1000 ? '$ms ms' : '${(ms / 60000).toStringAsFixed(2)} min';
+
+/// Logs the library index build: every stage change with the time of the
+/// stage before it, lines done / total and lines per second while indexing.
+class _IndexMonitor {
+  _IndexMonitor(this._log) {
+    SeforimBackend.instance.progress.addListener(_on);
+  }
+  final void Function(String) _log;
+  final _stage = Stopwatch();
+  final _stages = <String, int>{};
+  final _clock = Stopwatch()..start();
+  String? _currentKey;
+  IndexBuildProgress? _last;
+  int _lastLog = 0;
+
+  void _on() {
+    final p = SeforimBackend.instance.progress.value;
+    if (p != null) _last = p;
+    final key = p == null ? null : '${p.stage.name}${p.message == null ? '' : '(${p.message})'}';
+    if (key != _currentKey) {
+      if (_currentKey != null) {
+        _stages[_currentKey!] = (_stages[_currentKey!] ?? 0) + _stage.elapsedMilliseconds;
+        _log('index stage $_currentKey done in ${_fmtMs(_stage.elapsedMilliseconds)}');
+      }
+      if (p != null) _log('index stage $key started');
+      _currentKey = key;
+      _stage
+        ..reset()
+        ..start();
+    }
+    if (p != null && _clock.elapsedMilliseconds - _lastLog >= 30000) {
+      _lastLog = _clock.elapsedMilliseconds;
+      _log('index progress ${status()}');
+    }
+  }
+
+  String status() {
+    final p = SeforimBackend.instance.progress.value;
+    if (p == null) return _last == null ? 'index: no build seen' : 'index: idle (last ${_last!.stage.name})';
+    final s = _stage.elapsedMilliseconds;
+    final indexing = p.stage == IndexBuildStage.indexing;
+    final rate = indexing && s > 0 ? ' ${(p.done * 1000 / s).round()} lines/s' : '';
+    final eta = indexing && p.done > 0 && p.total > p.done ? ' eta ${_fmtMs(((p.total - p.done) * s / p.done).round())}' : '';
+    return 'index: ${p.stage.name} ${p.done}/${p.total}$rate$eta engine=${_fmtMs(p.elapsedMs)} '
+        'stage ${_fmtMs(s)}${p.message == null ? '' : ' msg=${p.message}'}';
+  }
+
+  void finish() {
+    _on();
+    if (_last == null) {
+      _log('INDEX: no build or update ran (index already current)');
+      return;
+    }
+    final sum = _stages.values.fold<int>(0, (a, b) => a + b);
+    _log('INDEX TOTAL ${_fmtMs(sum)} (${_last!.total} lines in the last progress report)');
+    _stages.forEach((k, v) => _log('INDEX STAGE $k ${_fmtMs(v)}'));
+  }
+
+  void dispose() => SeforimBackend.instance.progress.removeListener(_on);
+}
+
+/// A two-page PDF whose second page holds [word] (the user-documents scenario).
+List<int> _twoPagePdf(String word) {
+  String stream(String c) => '<< /Length ${c.length} >>\nstream\n$c\nendstream';
+  const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >>';
+  final objs = <String>[
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>',
+    '$page /Contents 4 0 R >>',
+    stream('BT /F1 24 Tf 72 700 Td (first page) Tj ET'),
+    '$page /Contents 6 0 R >>',
+    stream('BT /F1 24 Tf 72 700 Td ($word) Tj ET'),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  final b = StringBuffer('%PDF-1.4\n');
+  final offsets = <int>[];
+  for (var i = 0; i < objs.length; i++) {
+    offsets.add(b.length);
+    b.write('${i + 1} 0 obj\n${objs[i]}\nendobj\n');
+  }
+  final xref = b.length;
+  b.write('xref\n0 ${objs.length + 1}\n0000000000 65535 f \n');
+  for (final o in offsets) {
+    b.write('${o.toString().padLeft(10, '0')} 00000 n \n');
+  }
+  b.write('trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n');
+  return b.toString().codeUnits;
 }

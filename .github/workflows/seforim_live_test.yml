@@ -8,6 +8,12 @@ name: Seforim engine live test
 # stage. Results are printed into the log (artifacts are not read back).
 
 on:
+  # push: the fork's default branch lacks this file, so dispatch is not offered there
+  push:
+    branches: [seforim-engine]
+    paths:
+      - .github/workflows/seforim_live_test.yml
+      - integration_test/seforim_live_test.dart
   workflow_dispatch:
     inputs:
       engine_ref:
@@ -46,7 +52,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: KleiKodesh/SeforimLibrarySearchEngine
-          ref: ${{ inputs.engine_ref }}
+          ref: ${{ inputs.engine_ref || 'master' }}
           path: engine
           submodules: recursive
 
@@ -78,14 +84,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:/live/data/seforim-schema7.db.zst
-          key: seforim-db-${{ inputs.db_tag }}
+          key: seforim-db-${{ inputs.db_tag || 'v37-20261105163520' }}
 
       - name: Download seforim.db into the app's default library folder
         shell: bash
         run: |
           set -o pipefail
           mkdir -p C:/live/data
-          python -I engine/tools/bench/get_db.py C:/live/data --tag "${{ inputs.db_tag }}" 2>&1 | tee get_db.log
+          python -I engine/tools/bench/get_db.py C:/live/data --tag "${{ inputs.db_tag || 'v37-20261105163520' }}" 2>&1 | tee get_db.log
           db=$(tail -1 get_db.log | tr -d '\r')
           books="$APPDATA/otzaria/books"
           mkdir -p "$books"

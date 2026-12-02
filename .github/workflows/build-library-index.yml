@@ -90,6 +90,8 @@ jobs:
           printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9._-]+$' || { echo "::error::bad library tag '$tag'"; exit 1; }
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "RELEASE_TAG=library-index-$tag" >> "$GITHUB_ENV"
+          # A POSIX path: tar reads the colon of D:\... as a remote host.
+          echo "WORK=$(cygpath -u "$RUNNER_TEMP")/work" >> "$GITHUB_ENV"
           echo "Library release $tag"
 
       - name: Download the library assets (as build-and-announce.yml does)
@@ -104,8 +106,8 @@ jobs:
           curl -L --fail https://github.com/Otzaria/otzaria-library/releases/latest/download/talmud_bavli_latest.tar.zst -o full_installer/library_db/talmud_bavli_latest.tar.zst
           curl -L --fail https://github.com/Otzaria/SeforimMagicIndexer/releases/latest/download/lexical-v2.db -o full_installer/library_db/lexical.db \
             || curl -L --fail https://github.com/Otzaria/SeforimMagicIndexer/releases/latest/download/lexical.db -o full_installer/library_db/lexical.db
-          bash tool/release/stage_bundled_library.sh full_installer/library_db "$RUNNER_TEMP/work/books"
-          ls -l "$RUNNER_TEMP/work/books" | sed 's/[^ -~]/?/g'
+          bash tool/release/stage_bundled_library.sh full_installer/library_db "$WORK/books"
+          ls -l "$WORK/books" | sed 's/[^ -~]/?/g'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -129,10 +131,11 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          work=$RUNNER_TEMP/work
+          work=$WORK
           start=$(date +%s)
           build/windows/x64/runner/Release/otzaria.exe build-release-index \
-            --library "$work/books" --index "$work/index" --data "$work/data" 2>&1 \
+            --library "$(cygpath -w "$work/books")" --index "$(cygpath -w "$work/index")" \
+            --data "$(cygpath -w "$work/data")" 2>&1 \
             | sed 's/[^ -~]/?/g' | tee "$work/index-build.log"
           code=${PIPESTATUS[0]}
           echo "INDEX BUILD exit=$code in $(( ($(date +%s) - start) / 60 )) min"
@@ -149,7 +152,7 @@ jobs:
           LIBRARY_TAG: ${{ steps.library.outputs.tag }}
         run: |
           set -euo pipefail
-          work=$RUNNER_TEMP/work
+          work=$WORK
           mkdir -p "$work/parts"
           tar -C "$work" -cf - index | zstd -19 -T0 -o "$work/$INDEX_ARCHIVE"
           archive_sha=$(sha256sum "$work/$INDEX_ARCHIVE" | awk '{print $1}')
@@ -185,7 +188,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          work=$RUNNER_TEMP/work
+          work=$WORK
           notes="Prebuilt seforim_search library index for SeforimLibrary release ${RELEASE_TAG#library-index-}.
 
           Index schema: $(bash tool/release/engine_index_schema.sh pubspec.lock)"

@@ -246,6 +246,40 @@ class SeforimBackend {
     }
   }
 
+  /// Removes original Otzaria's index from the index folder: otzaria_search_engine
+  /// kept its Tantivy index at the folder's root, and an update from it to this
+  /// build would leave it there unused (GBs). Ours lives only in
+  /// [libraryIndexFolder] and [userIndexFolder], so a root Tantivy index
+  /// (meta.json + .managed.json) is always the old engine's. Only the old
+  /// index's own files go (Tantivy segment and meta files, its
+  /// otzaria_index_meta.json and prebuilt marker); never a folder, never any
+  /// other file, so a custom index folder that holds other things is safe.
+  @visibleForTesting
+  static Future<void> removeForeignIndex(String root) async {
+    final dir = Directory(root);
+    if (!File(p.join(root, 'meta.json')).existsSync() ||
+        !File(p.join(root, '.managed.json')).existsSync()) {
+      return;
+    }
+    final tantivyFile = RegExp(
+      r'^([0-9a-f]{32}(\.[0-9]+)?\.(idx|pos|term|store|fast|fieldnorm|del)'
+      r'|meta\.json|\.managed\.json|\.tantivy-[a-z-]+\.lock'
+      r'|otzaria_index_meta\.json|\.otzaria_prebuilt_index)$',
+    );
+    for (final entry in dir.listSync(followLinks: false)) {
+      if (entry is! File || !tantivyFile.hasMatch(p.basename(entry.path))) {
+        continue;
+      }
+      try {
+        await entry.delete();
+      } catch (e) {
+        debugPrint(
+          'seforim: removing the old index file ${entry.path} failed: $e',
+        );
+      }
+    }
+  }
+
   /// The user's economy indexing choice (TantivyDataProvider sets it): the
   /// user index writer then runs one thread at background priority.
   bool economyIndexing = false;
@@ -374,6 +408,7 @@ class SeforimBackend {
       final dbPath = DatabaseConstants.getDatabasePath();
       if (!File(dbPath).existsSync()) throw StateError('seforim.db not found');
       await _migrateLegacyIndexes();
+      await removeForeignIndex(await AppPaths.getIndexPath());
       final dir = await indexDir();
       await for (final p in SeforimLibrary.buildOrUpdateIndex(
         appSeforimOpener(dbPath),

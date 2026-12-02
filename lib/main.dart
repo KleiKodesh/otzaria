@@ -38,6 +38,7 @@ import 'package:otzaria/app_scope/window_scope_providers.dart';
 import 'package:otzaria/core/netfree_certificates.dart';
 import 'package:otzaria/attached_libraries/repository/update/attached_library_update_service.dart';
 import 'package:otzaria/history/history_repository.dart';
+import 'package:otzaria/indexing/services/release_index_builder_cli.dart';
 import 'package:otzaria/settings/engine/settings_repository.dart';
 import 'package:otzaria/update/differential/swap_recovery.dart';
 import 'package:otzaria/tabs/tabs_repository.dart';
@@ -1494,6 +1495,8 @@ String _buildLocalPluginInstallUri(String filePath) {
 ///       אורז תיקיית תוסף לקובץ `.otzplugin`. אם `path` חסר — נעשה
 ///       שימוש בתיקייה הנוכחית.
 ///   `otzaria.exe pack-plugin --help` / `-h` — הצגת מסך עזרה.
+///   `otzaria build-release-index --library <dir> --index <dir> --data <dir>`
+///       בונה אינדקס חיפוש מבודד עבור חבילת ההפצה המלאה.
 ///   `otzaria info [<נושא>] [--limit=<n>] [--compact] [--out=<path>]`
 ///       מדפיס דוח JSON על ההתקנה ל-stdout (ראה [AppInfoCli]).
 ///
@@ -1506,6 +1509,13 @@ Future<bool> _maybeRunCliCommand(List<String> args) async {
 
   if (normalized == 'pack-plugin') {
     final exitCode = await PluginPackagerCli.run(args.skip(1).toList());
+    await stdout.flush();
+    await stderr.flush();
+    exit(exitCode);
+  }
+
+  if (normalized == 'build-release-index') {
+    final exitCode = await ReleaseIndexBuilderCli.run(args.skip(1).toList());
     await stdout.flush();
     await stderr.flush();
     exit(exitCode);

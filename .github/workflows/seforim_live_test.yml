@@ -52,7 +52,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: KleiKodesh/SeforimLibrarySearchEngine
-          ref: ${{ inputs.engine_ref || '59926358c1e41b12a25ade17e23e2ec1d3bc53c3' }}
+          ref: ${{ inputs.engine_ref || 'f566d5be76ddc78d89a4c4e7ac17bc69d86e2063' }}
           path: engine
           submodules: recursive
 

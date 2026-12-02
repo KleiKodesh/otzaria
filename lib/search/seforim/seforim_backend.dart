@@ -22,7 +22,8 @@ import 'package:otzaria/search/book_facet.dart';
 import 'package:otzaria/search/utils/facet_helper.dart';
 import 'package:path/path.dart' as p;
 import 'package:seforim_search/seforim_db.dart';
-import 'package:seforim_search/seforim_search.dart' show IndexOptions, TranslationLexicon, UserDocumentInfo;
+import 'package:seforim_search/seforim_search.dart'
+    show IndexOptions, TranslationLexicon, UserDocumentInfo;
 
 import 'acronym_lexicon.dart';
 import 'app_seforim_db.dart';
@@ -46,7 +47,8 @@ class CatalogBook {
 
 /// The app's official DB books by seforim.db book id, and facet -> books.
 class BookCatalog {
-  BookCatalog(this.byId, [Map<String, CatalogBook>? byKey, this.library]) : byKey = byKey ?? {};
+  BookCatalog(this.byId, [Map<String, CatalogBook>? byKey, this.library])
+    : byKey = byKey ?? {};
   final Map<int, CatalogBook> byId;
 
   /// The app's full library tree (hidden categories resolve their books on it).
@@ -60,10 +62,16 @@ class BookCatalog {
   Set<int> hiddenBookIds(HiddenLibrarySelection hidden) {
     if (hidden.isEmpty) return const {};
     if (hidden == _hiddenFor) return _hiddenIds;
-    final byCategory = library == null ? const <Book>{} : hidden.booksHiddenByCategory(library!);
+    final byCategory = library == null
+        ? const <Book>{}
+        : hidden.booksHiddenByCategory(library!);
     _hiddenIds = {
       for (final e in byId.entries)
-        if (hidden.excludesFromIndex(e.value.book, categoryHiddenBooks: byCategory)) e.key,
+        if (hidden.excludesFromIndex(
+          e.value.book,
+          categoryHiddenBooks: byCategory,
+        ))
+          e.key,
     };
     _hiddenFor = hidden;
     return _hiddenIds;
@@ -99,10 +107,15 @@ class BookCatalog {
         ...BookFacetMetadataCache.instance.extraFacetsForBook(
           book,
           // ignore: invalid_use_of_visible_for_testing_member
-          isFoundational: IndexingRepository.foundationalTierForBook(book) != null,
+          isFoundational:
+              IndexingRepository.foundationalTierForBook(book) != null,
         ),
       ];
-      final entry = CatalogBook(book, BookIdentity.indexedFilePath(book), facets);
+      final entry = CatalogBook(
+        book,
+        BookIdentity.indexedFilePath(book),
+        facets,
+      );
       if (official) {
         out[id] = entry;
       } else {
@@ -123,11 +136,14 @@ class BookCatalog {
   /// The real book behind an engine book id (a notes book: its book; a user
   /// document: the app's book of that key).
   CatalogBook? of(int bookId) =>
-      byUserBookId[bookId] ?? byId[isVirtualId(bookId) ? bookId - noteIdBase : bookId];
+      byUserBookId[bookId] ??
+      byId[isVirtualId(bookId) ? bookId - noteIdBase : bookId];
 
   static bool _under(String facet, String filter) {
     if (filter == '/' || filter.isEmpty) return true;
-    final f = filter.endsWith('/') ? filter.substring(0, filter.length - 1) : filter;
+    final f = filter.endsWith('/')
+        ? filter.substring(0, filter.length - 1)
+        : filter;
     return facet == f || facet.startsWith('$f/');
   }
 
@@ -135,23 +151,36 @@ class BookCatalog {
   /// category facets are OR-ed; dimension facets (author / era / base)
   /// narrow them (OR within the dimensions). Notes books follow their book.
   /// Hidden library books ([hidden]) are left out, with their notes books.
-  List<int>? booksFor(List<String> facets, {HiddenLibrarySelection hidden = const HiddenLibrarySelection()}) {
+  List<int>? booksFor(
+    List<String> facets, {
+    HiddenLibrarySelection hidden = const HiddenLibrarySelection(),
+  }) {
     final cats = FacetHelper.categoryFacetsOf(facets);
     final dims = FacetHelper.dimensionFacetsOf(facets);
     final skip = hiddenBookIds(hidden);
-    final all = dims.isEmpty && (cats.isEmpty || cats.any((c) => c == '/' || c.isEmpty));
+    final all =
+        dims.isEmpty &&
+        (cats.isEmpty || cats.any((c) => c == '/' || c.isEmpty));
     if (all && skip.isEmpty) return null;
     final ids = <int>[];
     bool matches(List<String> f) {
       if (all) return true;
-      final catOk = cats.isEmpty || cats.any((c) => f.any((x) => !FacetHelper.isDimensionFacet(x) && _under(x, c)));
+      final catOk =
+          cats.isEmpty ||
+          cats.any(
+            (c) =>
+                f.any((x) => !FacetHelper.isDimensionFacet(x) && _under(x, c)),
+          );
       final dimOk = dims.isEmpty || dims.any((d) => f.any((x) => _under(x, d)));
       return catOk && dimOk;
     }
 
     for (final e in byId.entries) {
       if (skip.contains(e.key)) continue;
-      if (matches(e.value.facets)) ids..add(e.key)..add(noteIdBase + e.key);
+      if (matches(e.value.facets))
+        ids
+          ..add(e.key)
+          ..add(noteIdBase + e.key);
     }
     // user documents: the same facets as the old engine indexed with them
     for (final e in byUserBookId.entries) {
@@ -185,12 +214,37 @@ class SeforimBackend {
   Map<int, int> generations = const {};
   int _generation = 0;
 
-  static Future<String> indexDir() async => p.join(p.dirname(await AppPaths.getIndexPath()), 'seforim_index');
+  /// The library index, inside Otzaria's index folder ([AppPaths.getIndexPath]),
+  /// so moving, resetting and the installers' prebuilt index act on it as on Otzaria's.
+  static Future<String> indexDir() async =>
+      p.join(await AppPaths.getIndexPath(), libraryIndexFolder);
 
   /// The user index (documents outside the official library), beside it.
   /// The library index is never written by user documents.
   static Future<String> userIndexDir() async =>
-      p.join(p.dirname(await AppPaths.getIndexPath()), 'seforim_user_index');
+      p.join(await AppPaths.getIndexPath(), userIndexFolder);
+
+  static const libraryIndexFolder = 'library';
+  static const userIndexFolder = 'user';
+
+  /// Moves the indexes of builds that kept them beside the index folder.
+  static Future<void> _migrateLegacyIndexes() async {
+    final root = await AppPaths.getIndexPath();
+    for (final (old, now) in [
+      ('seforim_index', libraryIndexFolder),
+      ('seforim_user_index', userIndexFolder),
+    ]) {
+      final from = Directory(p.join(p.dirname(root), old));
+      final to = Directory(p.join(root, now));
+      if (!from.existsSync() || to.existsSync()) continue;
+      try {
+        await to.parent.create(recursive: true);
+        await from.rename(to.path);
+      } catch (e) {
+        debugPrint('seforim: index migration from ${from.path} failed: $e');
+      }
+    }
+  }
 
   /// The user's economy indexing choice (TantivyDataProvider sets it): the
   /// user index writer then runs one thread at background priority.
@@ -204,7 +258,9 @@ class SeforimBackend {
       _UserIndexOfBackend(this),
       // the catalogue of the LATEST open: the writer outlives a reopen (a DB
       // change), and the indexed books read after it must be the new ones
-      libraryKeys: () => [for (final b in (_catalog ?? catalog).byId.values) b.key],
+      libraryKeys: () => [
+        for (final b in (_catalog ?? catalog).byId.values) b.key,
+      ],
       onLibraryBookChanged: () => _libraryChanged = true,
       onRollback: () => _libraryChanged = false,
       economy: () => economyIndexing,
@@ -309,15 +365,21 @@ class SeforimBackend {
   Future<(SeforimLibrary, BookCatalog)> _open() async {
     final epoch = _openEpoch;
     void check() {
-      if (epoch != _openEpoch) throw StateError('seforim: closed while opening');
+      if (epoch != _openEpoch)
+        throw StateError('seforim: closed while opening');
     }
 
     try {
       if (_held) throw StateError('seforim.db is held for an external write');
       final dbPath = DatabaseConstants.getDatabasePath();
       if (!File(dbPath).existsSync()) throw StateError('seforim.db not found');
+      await _migrateLegacyIndexes();
       final dir = await indexDir();
-      await for (final p in SeforimLibrary.buildOrUpdateIndex(appSeforimOpener(dbPath), dir, options: indexOptions)) {
+      await for (final p in SeforimLibrary.buildOrUpdateIndex(
+        appSeforimOpener(dbPath),
+        dir,
+        options: indexOptions,
+      )) {
         progress.value = p;
         if (p.stage == IndexBuildStage.indexing && p.done % 500000 < 1000) {
           debugPrint('seforim index: $p');
@@ -329,14 +391,18 @@ class SeforimBackend {
       // searches read seforim.db through the app's own connection
       final source = await openAppSeforimDataSource();
       final userDir = await userIndexDir();
-      final fresh = !await Directory(userDir).exists() || await Directory(userDir).list().isEmpty;
+      final fresh =
+          !await Directory(userDir).exists() ||
+          await Directory(userDir).list().isEmpty;
       final SeforimLibrary lib;
       try {
-        lib = await SeforimLibrary.open(dir,
-            source: source,
-            closeSource: true,
-            userIndexDir: userDir,
-            createUserIndex: fresh);
+        lib = await SeforimLibrary.open(
+          dir,
+          source: source,
+          closeSource: true,
+          userIndexDir: userDir,
+          createUserIndex: fresh,
+        );
       } catch (_) {
         source.close();
         rethrow;
@@ -370,7 +436,9 @@ class SeforimBackend {
   /// the index is re-sorted into it once (one merge, stamped), so catalogue
   /// results come in the app's order. Also takes the generation order.
   Future<void> _applyAppOrder(SeforimLibrary lib, String dir) async {
-    final entries = await IndexingRepository.buildBookOrder(await DataRepository.instance.library);
+    final entries = await IndexingRepository.buildBookOrder(
+      await DataRepository.instance.library,
+    );
     final byOrder = <(int, int)>[];
     final gens = <int, int>{};
     for (final e in entries) {
@@ -381,15 +449,25 @@ class SeforimBackend {
       gens[id] = e.generationOrder;
       gens[noteIdBase + id] = e.generationOrder;
     }
-    byOrder.sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2));
+    byOrder.sort(
+      (a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2),
+    );
     generations = gens;
-    final order = [for (final (_, id) in byOrder) ...[id, noteIdBase + id]];
+    final order = [
+      for (final (_, id) in byOrder) ...[id, noteIdBase + id],
+    ];
     final stamp = File(p.join(dir, 'app_order.stamp'));
     // Object.hashAll is seeded per run: a stamp of it never matched, so every
     // start re-sorted the whole index (minutes before the first search).
-    final want = '${order.length}:${stableOrderHash(order)}:${lib.source.fingerprint()}';
+    final want =
+        '${order.length}:${stableOrderHash(order)}:${lib.source.fingerprint()}';
     if (stamp.existsSync() && stamp.readAsStringSync() == want) return;
-    progress.value = const IndexBuildProgress(IndexBuildStage.merging, 0, 0, message: 'app order');
+    progress.value = const IndexBuildProgress(
+      IndexBuildStage.merging,
+      0,
+      0,
+      message: 'app order',
+    );
     await lib.resort(order);
     stamp.writeAsStringSync(want);
     progress.value = null;
@@ -397,17 +475,23 @@ class SeforimBackend {
 
   Future<void> _loadLexicons() async {
     try {
-      translations ??= TranslationLexicon.parse(await rootBundle.loadString('assets/dictionary.json'));
+      translations ??= TranslationLexicon.parse(
+        await rootBundle.loadString('assets/dictionary.json'),
+      );
     } catch (e) {
       debugPrint('seforim: translation lexicon unavailable: $e');
     }
     try {
-      acronyms ??= AcronymLexicon.parse(await rootBundle.loadString('assets/search_acronyms.json'));
+      acronyms ??= AcronymLexicon.parse(
+        await rootBundle.loadString('assets/search_acronyms.json'),
+      );
     } catch (e) {
       debugPrint('seforim: acronym lexicon unavailable: $e');
     }
     try {
-      magicDictionary ??= openAppLexicalDictionary(await AppPaths.getMagicDictionaryPath());
+      magicDictionary ??= openAppLexicalDictionary(
+        await AppPaths.getMagicDictionaryPath(),
+      );
     } catch (e) {
       debugPrint('seforim: magic dictionary unavailable: $e');
     }
@@ -457,10 +541,12 @@ class _UserIndexOfBackend implements UserIndexStore {
   _UserIndexOfBackend(this._backend);
   final SeforimBackend _backend;
 
-  Future<(SeforimLibrary, BookCatalog)> get _lib => _backend._opening ?? _backend._start();
+  Future<(SeforimLibrary, BookCatalog)> get _lib =>
+      _backend._opening ?? _backend._start();
 
   @override
-  Future<List<UserDocumentInfo>> documents() async => (await _lib).$1.documents();
+  Future<List<UserDocumentInfo>> documents() async =>
+      (await _lib).$1.documents();
 
   @override
   Future<int> updateUserDocuments({

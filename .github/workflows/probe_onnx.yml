@@ -6,8 +6,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          curl -sS -o /dev/null -w 'web %{http_code} -> %{redirect_url}\n' https://github.com/microsoft/onnxruntime
-          curl -sS https://api.github.com/repos/microsoft/onnxruntime | head -c 400; echo
-          curl -sS "https://api.github.com/search/repositories?q=onnxruntime+in:name&sort=stars&per_page=5" | grep '"full_name"' | head -5
-          curl -sS -o /dev/null -w 'pypi %{http_code}\n' https://pypi.org/pypi/onnxruntime/json
-          curl -sS https://pypi.org/pypi/onnxruntime/json | python3 -c "import json,sys;d=json.load(sys.stdin);print('PYPI', d['info']['version'], d['info'].get('project_urls'))"
+          for v in 1.28.0; do
+            u=https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$v/microsoft.ml.onnxruntime.$v.nupkg
+            curl -sSfL -o p.nupkg "$u" || { echo "NUGET MISSING $v"; continue; }
+            echo "NUPKG $v $(sha256sum p.nupkg | cut -d' ' -f1) $(stat -c %s p.nupkg)"
+            unzip -l p.nupkg | grep -iE "onnxruntime\.(dll|so|dylib)|LICENSE|ThirdParty" | awk '{print "FILE", $1, $4}'
+            mkdir x && cd x && unzip -q ../p.nupkg && for f in runtimes/*/native/*onnxruntime*; do echo "SHA $f $(sha256sum "$f" | cut -d' ' -f1)"; done; cd ..; rm -rf x
+          done

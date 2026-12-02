@@ -1,0 +1,14 @@
+name: probe onnx versions
+on: { push: { branches: [probe-onnx-versions] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh api "repos/microsoft/onnxruntime/releases?per_page=8" --jq '.[]|.tag_name+" pre="+(.prerelease|tostring)+" "+.published_at'
+          v=$(gh api repos/microsoft/onnxruntime/releases/latest --jq .tag_name); v=${v#v}; echo "LATEST $v"
+          for a in onnxruntime-win-x64-$v.zip onnxruntime-win-arm64-$v.zip onnxruntime-linux-x64-$v.tgz onnxruntime-linux-aarch64-$v.tgz onnxruntime-osx-arm64-$v.tgz; do
+            curl -sSfL -o "$a" "https://github.com/microsoft/onnxruntime/releases/download/v$v/$a" && echo "SHA $a $(sha256sum "$a" | cut -d' ' -f1)" || echo "MISSING $a"
+          done

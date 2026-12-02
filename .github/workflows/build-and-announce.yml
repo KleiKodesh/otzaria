@@ -2,6 +2,9 @@ name: "Build, Release and Announce"
 
 permissions:
   contents: write
+  # deploy-microsoft-store.yml (a called workflow) asks for actions: read; a called workflow
+  # may not get more than its caller, or the run fails at startup.
+  actions: read
 
 on:
   workflow_dispatch:

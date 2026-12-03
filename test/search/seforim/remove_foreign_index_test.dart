@@ -72,4 +72,74 @@ void main() {
       'otzaria_index_meta.json',
     ]);
   });
+
+  group('legacy index migration', () {
+    late String indexRoot;
+    setUp(() {
+      indexRoot = p.join(root.path, 'index');
+      Directory(indexRoot).createSync();
+    });
+    void legacy(String name) => File(p.join(root.path, name, 'meta.json'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('old');
+
+    test('moves a legacy index into an empty spot', () async {
+      legacy('seforim_index');
+      legacy('seforim_user_index');
+      await SeforimBackend.migrateLegacyIndexesIn(indexRoot);
+      expect(Directory(p.join(root.path, 'seforim_index')).existsSync(), false);
+      expect(
+        File(p.join(indexRoot, 'library', 'meta.json')).readAsStringSync(),
+        'old',
+      );
+      expect(File(p.join(indexRoot, 'user', 'meta.json')).existsSync(), true);
+    });
+
+    test('removes a leftover legacy index when the new one exists', () async {
+      legacy('seforim_index');
+      File(p.join(indexRoot, 'library', 'meta.json'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('new');
+      await SeforimBackend.migrateLegacyIndexesIn(indexRoot);
+      expect(Directory(p.join(root.path, 'seforim_index')).existsSync(), false);
+      expect(
+        File(p.join(indexRoot, 'library', 'meta.json')).readAsStringSync(),
+        'new',
+      );
+    });
+
+    test('a legacy user index replaces only an empty new one', () async {
+      legacy('seforim_user_index');
+      Directory(p.join(indexRoot, 'user')).createSync(recursive: true);
+      await SeforimBackend.migrateLegacyIndexesIn(indexRoot);
+      expect(File(p.join(indexRoot, 'user', 'meta.json')).existsSync(), true);
+    });
+
+    test('a legacy user index is kept beside a non-empty new one', () async {
+      legacy('seforim_user_index');
+      File(p.join(indexRoot, 'user', 'meta.json'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('new');
+      await SeforimBackend.migrateLegacyIndexesIn(indexRoot);
+      expect(
+        File(p.join(root.path, 'seforim_user_index', 'meta.json')).existsSync(),
+        true,
+      );
+    });
+
+    test(
+      'an index folder named like the legacy one is never deleted',
+      () async {
+        final custom = p.join(root.path, 'seforim_index');
+        File(p.join(custom, 'library', 'meta.json'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('active');
+        await SeforimBackend.migrateLegacyIndexesIn(custom);
+        expect(
+          File(p.join(custom, 'library', 'meta.json')).readAsStringSync(),
+          'active',
+        );
+      },
+    );
+  });
 }

@@ -77,4 +77,52 @@ void main() {
       throwsStateError,
     );
   });
+
+  group('line-count completeness', () {
+    test('equal counts pass', () {
+      ReleaseIndexBuilderCli.checkLineCounts(
+        expected: 10,
+        indexed: 10,
+        payload: '{"lines":10,"db":"x"}',
+      );
+    });
+    test('fewer indexed lines fail', () {
+      expect(
+        () => ReleaseIndexBuilderCli.checkLineCounts(
+          expected: 10,
+          indexed: 9,
+          payload: '{"lines":10}',
+        ),
+        throwsStateError,
+      );
+    });
+    test('a build that fed fewer lines fails', () {
+      expect(
+        () => ReleaseIndexBuilderCli.checkLineCounts(
+          expected: 10,
+          indexed: 10,
+          payload: '{"lines":9}',
+        ),
+        throwsStateError,
+      );
+    });
+    test('no payload or an empty catalogue fails', () {
+      expect(
+        () => ReleaseIndexBuilderCli.checkLineCounts(
+          expected: 10,
+          indexed: 10,
+          payload: null,
+        ),
+        throwsStateError,
+      );
+      expect(
+        () => ReleaseIndexBuilderCli.checkLineCounts(
+          expected: 0,
+          indexed: 0,
+          payload: '{"lines":0}',
+        ),
+        throwsStateError,
+      );
+    });
+  });
 }

@@ -7,6 +7,7 @@ import 'package:otzaria/core/app_paths.dart';
 import 'package:otzaria/data/constants/database_constants.dart';
 import 'package:otzaria/data/data_providers/database_library_provider.dart';
 import 'package:otzaria/data/repository/data_repository.dart';
+import 'package:otzaria/search/seforim/app_sql_connection.dart';
 import 'package:otzaria/search/seforim/seforim_backend.dart';
 import 'package:otzaria/settings/engine/settings_repository.dart';
 import 'package:seforim_search/seforim_db.dart';
@@ -174,6 +175,7 @@ class ReleaseIndexBuilderCli {
     // The app's own open: builds the library index, then re-sorts it into the
     // app's catalogue order (app_order.stamp), as on a user's first start.
     log('בונה את אינדקס הספרייה...');
+    SeforimBackend.migrateLegacyIndexes = false;
     final backend = SeforimBackend.instance;
     var lastStage = '';
     void report() {
@@ -197,7 +199,9 @@ class ReleaseIndexBuilderCli {
     // The user's own index is made on their machine; never ship one.
     final userIndex = Directory(await SeforimBackend.userIndexDir());
     if (userIndex.existsSync()) userIndex.deleteSync(recursive: true);
-    verifyReleaseIndex(await SeforimBackend.indexDir());
+    final libraryIndex = await SeforimBackend.indexDir();
+    verifyReleaseIndex(libraryIndex);
+    verifyIndexComplete(libraryIndex, database.path, log);
     writeIndexMeta(config.indexPath);
   }
 
@@ -222,6 +226,65 @@ class ReleaseIndexBuilderCli {
     }
     if (!File(p.join(libraryIndexPath, 'app_order.stamp')).existsSync()) {
       throw StateError('האינדקס נוצר בלי app_order.stamp');
+    }
+  }
+
+  /// Otzaria's completeness check for this engine: the build feeds every
+  /// line of every catalogue book in one pass, so the index is complete when
+  /// it holds exactly the lines seforim.db has for its catalogue (a book left
+  /// out, or cut short, shows as fewer lines).
+  static void verifyIndexComplete(
+    String libraryIndexPath,
+    String databasePath,
+    void Function(String message) log,
+  ) {
+    final db = appSeforimOpener(databasePath)();
+    final int books;
+    final int expected;
+    try {
+      final order = db.catalogBookOrder();
+      final counts = db.bookLineCounts();
+      books = order.length;
+      expected = order.fold<int>(0, (sum, b) => sum + (counts[b] ?? 0));
+    } finally {
+      db.close();
+    }
+    final index = SeforimIndex.open(libraryIndexPath);
+    final IndexInfo info;
+    try {
+      info = index.info();
+    } finally {
+      index.close();
+    }
+    log(
+      'catalogue: $books books, $expected lines; index: ${info.numLines} lines',
+    );
+    checkLineCounts(
+      expected: expected,
+      indexed: info.numLines,
+      payload: info.payload,
+    );
+  }
+
+  @visibleForTesting
+  static void checkLineCounts({
+    required int expected,
+    required int indexed,
+    required String? payload,
+  }) {
+    if (expected <= 0) {
+      throw StateError('the catalogue has no lines to index');
+    }
+    Object? built;
+    try {
+      final json = payload == null ? null : jsonDecode(payload);
+      built = json is Map ? json['lines'] : null;
+    } catch (_) {}
+    if (built != expected || indexed != expected) {
+      throw StateError(
+        'incomplete index: the catalogue has $expected lines, the build fed '
+        '$built and the index holds $indexed',
+      );
     }
   }
 

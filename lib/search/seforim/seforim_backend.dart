@@ -227,17 +227,45 @@ class SeforimBackend {
   static const libraryIndexFolder = 'library';
   static const userIndexFolder = 'user';
 
+  /// False in the release index builder: its fresh index folder must never
+  /// adopt a stray legacy index sitting beside it.
+  static bool migrateLegacyIndexes = true;
+
   /// Moves the indexes of builds that kept them beside the index folder.
   static Future<void> _migrateLegacyIndexes() async {
-    final root = await AppPaths.getIndexPath();
-    for (final (old, now) in [
-      ('seforim_index', libraryIndexFolder),
-      ('seforim_user_index', userIndexFolder),
+    if (!migrateLegacyIndexes) return;
+    await migrateLegacyIndexesIn(await AppPaths.getIndexPath());
+  }
+
+  /// [root]'s legacy siblings (`seforim_index`, `seforim_user_index`) move
+  /// into it. When the new library folder already exists the legacy library
+  /// index is a leftover (rebuildable from seforim.db) and is removed, so its
+  /// GBs are not orphaned. The legacy user index holds the user's own
+  /// documents: it replaces only an empty new user folder and is otherwise
+  /// kept. A legacy name that is the index folder itself (or holds it) is
+  /// never touched.
+  @visibleForTesting
+  static Future<void> migrateLegacyIndexesIn(String root) async {
+    for (final (old, now, rebuildable) in [
+      ('seforim_index', libraryIndexFolder, true),
+      ('seforim_user_index', userIndexFolder, false),
     ]) {
       final from = Directory(p.join(p.dirname(root), old));
       final to = Directory(p.join(root, now));
-      if (!from.existsSync() || to.existsSync()) continue;
+      if (!from.existsSync() ||
+          p.equals(from.path, root) ||
+          p.isWithin(from.path, root)) {
+        continue;
+      }
       try {
+        if (to.existsSync()) {
+          if (rebuildable) {
+            await from.delete(recursive: true);
+            continue;
+          }
+          if (to.listSync().isNotEmpty) continue;
+          await to.delete();
+        }
         await to.parent.create(recursive: true);
         await from.rename(to.path);
       } catch (e) {

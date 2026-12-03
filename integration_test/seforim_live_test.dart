@@ -448,6 +448,12 @@ void main() {
     await closeAll();
     log('RESULTS');
     results.forEach((k, v) => log('  $k: $v'));
+    final failed = {
+      for (final e in results.entries)
+        if (e.value != 'PASS') e.key: e.value,
+    };
+    // A failed scenario fails the test (and the job), after every scenario ran.
+    expect(failed, isEmpty, reason: 'live scenarios failed');
     } finally {
       index.dispose();
       FlutterError.onError = savedOnError;

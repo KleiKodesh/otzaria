@@ -92,37 +92,52 @@ class BookCatalog {
     final others = <String, CatalogBook>{};
     for (final book in library.getAllBooks()) {
       final id = book.id;
-      final official = id != null && book.source is OfficialBookSource;
-      final facets = <String>[
-        BookFacet.buildFacetPath(
-          title: book.title,
-          topics: book.topics,
-          externalLibraryId: book.externalLibraryId,
-          bookId: book.id,
-          source: book.source,
-          categoryPath: book.category?.path ?? book.categoryPath,
-          fileType: book.fileType,
-          filePath: book is FileBook ? book.path : book.filePath,
-        ),
-        ...BookFacetMetadataCache.instance.extraFacetsForBook(
-          book,
-          // ignore: invalid_use_of_visible_for_testing_member
-          isFoundational:
-              IndexingRepository.foundationalTierForBook(book) != null,
-        ),
-      ];
-      final entry = CatalogBook(
-        book,
-        BookIdentity.indexedFilePath(book),
-        facets,
-      );
-      if (official) {
+      final entry = _entry(book);
+      if (id != null && book.source is OfficialBookSource) {
         out[id] = entry;
       } else {
         others[entry.key] = entry;
       }
     }
     return BookCatalog(out, others, library);
+  }
+
+  static CatalogBook _entry(Book book) => CatalogBook(
+    book,
+    BookIdentity.indexedFilePath(book),
+    <String>[
+      BookFacet.buildFacetPath(
+        title: book.title,
+        topics: book.topics,
+        externalLibraryId: book.externalLibraryId,
+        bookId: book.id,
+        source: book.source,
+        categoryPath: book.category?.path ?? book.categoryPath,
+        fileType: book.fileType,
+        filePath: book is FileBook ? book.path : book.filePath,
+      ),
+      ...BookFacetMetadataCache.instance.extraFacetsForBook(
+        book,
+        // ignore: invalid_use_of_visible_for_testing_member
+        isFoundational:
+            IndexingRepository.foundationalTierForBook(book) != null,
+      ),
+    ],
+  );
+
+  /// Re-reads the books outside the official library from the app's current
+  /// library: a folder of user documents added after the library opened has
+  /// books [byKey] did not hold, so their hits found no book (a PDF hit then
+  /// opened as text).
+  Future<void> refreshUserBooks() async {
+    final library = await DataRepository.instance.library;
+    byKey
+      ..clear()
+      ..addAll({
+        for (final book in library.getAllBooks())
+          if (book.id == null || book.source is! OfficialBookSource)
+            BookIdentity.indexedFilePath(book): _entry(book),
+      });
   }
 
   /// Maps the user index's documents to the app's books by key.
@@ -626,6 +641,12 @@ class _UserIndexOfBackend implements UserIndexStore {
       threads: economy ? economyIndexingThreads : 0,
       lowPriority: economy,
     );
+    try {
+      await catalog.refreshUserBooks();
+    } catch (e) {
+      // the commit already landed: keep the old map and still attach
+      debugPrint('seforim: refreshing the user books failed: $e');
+    }
     catalog.attachUserDocuments(await lib.documents());
     _backend.afterCommit();
     return n;

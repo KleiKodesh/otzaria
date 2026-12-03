@@ -83,19 +83,23 @@ jobs:
       - name: seforim.db cache
         uses: actions/cache@v4
         with:
-          path: C:/live/data/seforim-schema7.db.zst
-          key: seforim-db-${{ inputs.db_tag || 'v37-20261105163520' }}
+          path: C:/live/data/seforim.db.zst
+          key: seforim-db-zst-${{ inputs.db_tag || 'v37-20261105163520' }}
 
+      # The release build's own downloader: no GitHub API call (the anonymous
+      # API rate limit failed get_db.py), split assets joined and verified.
       - name: Download seforim.db into the app's default library folder
         shell: bash
+        env:
+          SEFORIM_LIBRARY_TAG: ${{ inputs.db_tag || 'v37-20261105163520' }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           mkdir -p C:/live/data
-          python -I engine/tools/bench/get_db.py C:/live/data --tag "${{ inputs.db_tag || 'v37-20261105163520' }}" 2>&1 | tee get_db.log
-          db=$(tail -1 get_db.log | tr -d '\r')
+          [ -f C:/live/data/seforim.db.zst ] \
+            || bash tool/release/download_library_db.sh C:/live/data/seforim.db.zst
           books="$APPDATA/otzaria/books"
           mkdir -p "$books"
-          mv "$db" "$books/seforim.db"
+          zstd -d -f --long=31 --memory=2048MB C:/live/data/seforim.db.zst -o "$books/seforim.db"
           ls -l "$books"
 
       - name: Point the app at the engine checkout and the cargo-built library

@@ -343,7 +343,7 @@ void main() {
       final txt = File(p.join(dir.path, 'LiveTestText.txt'));
       if (!txt.existsSync()) txt.writeAsStringSync('first line\nquokkatxtword second line\n');
       final pdf = File(p.join(dir.path, 'LiveTestPdf.pdf'));
-      if (!pdf.existsSync()) pdf.writeAsBytesSync(_twoPagePdf('quokkapdfword'));
+      pdf.writeAsBytesSync(_wordOnPage2Pdf('quokkapdfword')); // always: an older 2-page copy would be reused
       final cf = context.read<CustomFoldersBloc>();
       final idx = context.read<IndexingBloc>();
       cf.add(AddCustomFolder(dir.path));
@@ -526,17 +526,23 @@ class _IndexMonitor {
   void dispose() => SeforimBackend.instance.progress.removeListener(_on);
 }
 
-/// A two-page PDF whose second page holds [word] (the user-documents scenario).
-List<int> _twoPagePdf(String word) {
+/// A six-page PDF whose second page holds [word] (the user-documents scenario).
+List<int> _wordOnPage2Pdf(String word) {
   String stream(String c) => '<< /Length ${c.length} >>\nstream\n$c\nendstream';
-  const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >>';
+  // Page 2 holds the word; pages after it let the viewer scroll page 2 to the
+  // top (with two pages both fit a tall window and page 1 reads as current).
+  const pages = 6;
+  final texts = [for (var i = 1; i <= pages; i++) i == 2 ? word : 'page $i'];
+  // objects: 1 catalog, 2 pages, then per page its page and content, then the font
+  const font = 3 + 2 * pages;
+  final kids = [for (var i = 0; i < pages; i++) '${3 + 2 * i} 0 R'].join(' ');
   final objs = <String>[
     '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>',
-    '$page /Contents 4 0 R >>',
-    stream('BT /F1 24 Tf 72 700 Td (first page) Tj ET'),
-    '$page /Contents 6 0 R >>',
-    stream('BT /F1 24 Tf 72 700 Td ($word) Tj ET'),
+    '<< /Type /Pages /Kids [$kids] /Count $pages >>',
+    for (var i = 0; i < pages; i++) ...[
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 $font 0 R >> >> /Contents ${4 + 2 * i} 0 R >>',
+      stream('BT /F1 24 Tf 72 700 Td (${texts[i]}) Tj ET'),
+    ],
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   ];
   final b = StringBuffer('%PDF-1.4\n');

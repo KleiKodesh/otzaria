@@ -375,7 +375,12 @@ void main() {
           if (pdf) {
             await waitFor(() => tabs.state.currentTab is PdfBookTab, 'pdf tab');
             final pt = tabs.state.currentTab! as PdfBookTab;
-            await Future<void>.delayed(const Duration(seconds: 4));
+            for (var i = 0; i <= 6; i++) {
+              final c = pt.pdfViewerController;
+              log('pdf t=${i}s tab page=${pt.pageNumber} viewer ready=${c.isReady}'
+                  ' page=${c.isReady ? c.pageNumber : null} pages=${c.isReady ? c.pageCount : null}');
+              if (i < 6) await Future<void>.delayed(const Duration(seconds: 1));
+            }
             log('pdf opened at page ${pt.pageNumber} (expected 2)');
             if (pt.pageNumber != 2) results['5_user_docs'] = 'FAIL: pdf page ${pt.pageNumber}';
           } else {

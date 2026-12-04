@@ -601,9 +601,11 @@ class PdfBookSearchViewState extends State<PdfBookSearchView>
       final range = searcher.getMatchesRangeForPage(pageNumber);
       if (onlyIfShown || revealed) {
         final state = context.read<PdfBookBloc>().state;
-        if (state is! PdfBookLoaded || _currentPage(state) != pageNumber) {
-          return null;
-        }
+        if (state is! PdfBookLoaded) return null;
+        // While the book opens the viewer can land a page early; an open
+        // target is still centered then, but not after the user scrolled away.
+        final off = (_currentPage(state) - pageNumber).abs();
+        if (revealed ? off != 0 : off > 1) return null;
       }
       if (range == null || range.end <= range.start) return revealed;
       final pageMatches = searcher.matches.sublist(range.start, range.end);

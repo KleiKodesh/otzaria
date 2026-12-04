@@ -614,6 +614,10 @@ class PdfBookSearchViewState extends State<PdfBookSearchView>
       // Centering a match near the top of the page the book opened on leaves
       // the previous page topmost, so the viewer reported that page instead.
       // Keep the opened page: put its top back at the top of the view.
+      // pdfrx's searcher forces pageNumber to the match's page; the real
+      // topmost page is guessed in the next build (pdfrx _updateLayout).
+      if (onlyIfShown) await WidgetsBinding.instance.endOfFrame;
+      if (!isCurrent()) return null;
       final controller = searcher.controller;
       if (onlyIfShown &&
           controller != null &&

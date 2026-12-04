@@ -22,10 +22,7 @@ class PdfBookTab extends OpenedTab {
 
   /// The current page number.
   int get pageNumber => _pageNumber.value;
-  set pageNumber(int value) {
-    if (value != _pageNumber.value) pdfNavDebug('tab page ${_pageNumber.value} -> $value');
-    _pageNumber.value = value;
-  }
+  set pageNumber(int value) => _pageNumber.value = value;
 
   /// מודיע על כל מעבר עמוד, גם כשהכותרת ([currentTitle]) לא משתנה.
   ValueListenable<int> get pageNumberListenable => _pageNumber;
@@ -417,12 +414,4 @@ class PdfReadingSnapshot {
       ..._search.copy(searchText: _persistedSearchText).toJson(),
     };
   }
-}
-
-/// Debug-only trace of PDF page moves (compiled out of release builds).
-void pdfNavDebug(String message) {
-  assert(() {
-    debugPrint('[PDFNAV] ${DateTime.now().toIso8601String()} $message');
-    return true;
-  }());
 }

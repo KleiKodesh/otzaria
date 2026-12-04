@@ -8,7 +8,6 @@ import 'package:otzaria/plugins/models/plugin_search_field_action.dart';
 import 'package:otzaria/search/view/in_book_snippet_style.dart';
 import 'package:otzaria/search/in_book_search_settings.dart';
 import 'package:flutter/material.dart';
-import 'package:otzaria/tabs/models/pdf_tab.dart' show pdfNavDebug;
 import 'package:otzaria/models/book_source.dart';
 import 'package:otzaria/widgets/lists/nav_tree_tile.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -491,7 +490,6 @@ class PdfBookSearchViewState extends State<PdfBookSearchView>
     final halfViewHeight =
         controller.viewSize.height / 2 / controller.value.zoom;
     widget.onNavigationStarted?.call(pageNumber);
-    pdfNavDebug('revealResultPage $pageNumber');
     await controller.goTo(
       controller.calcMatrixFor(page.topCenter.translate(0, halfViewHeight)),
     );
@@ -566,7 +564,6 @@ class PdfBookSearchViewState extends State<PdfBookSearchView>
     VoidCallback? beforeNavigate,
     Future<bool> Function()? revealPageIfPending,
   }) async {
-    pdfNavDebug('goToMatchOnPage $pageNumber onlyIfShown=$onlyIfShown');
     _cancelPageScanWait();
     final waiter = _pageScanWaiter = Completer<void>();
     final searcher = widget.textSearcher;
@@ -613,6 +610,20 @@ class PdfBookSearchViewState extends State<PdfBookSearchView>
       final index = pick(pageMatches).clamp(0, pageMatches.length - 1);
       if (!revealed) beforeNavigate?.call();
       await searcher.goToMatchOfIndex(range.start + index);
+      if (!isCurrent()) return null;
+      // Centering a match near the top of the page the book opened on leaves
+      // the previous page topmost, so the viewer reported that page instead.
+      // Keep the opened page: put its top back at the top of the view.
+      final controller = searcher.controller;
+      if (onlyIfShown &&
+          controller != null &&
+          controller.isReady &&
+          controller.pageNumber != pageNumber) {
+        await controller.goToPage(
+          pageNumber: pageNumber,
+          duration: Duration.zero,
+        );
+      }
       return isCurrent() ? true : null;
     } finally {
       if (identical(waiter, _pageScanWaiter)) _pageScanWaiter = null;

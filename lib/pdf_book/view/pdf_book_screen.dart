@@ -1990,12 +1990,10 @@ class _PdfBookScreenState extends State<PdfBookScreen>
           try {
             await WidgetsBinding.instance.endOfFrame;
             if (currentSession()) {
-              pdfNavDebug('initial goToPage $initialTargetPage (ready page $currentReadyPage)');
               await controller.goToPage(
                 pageNumber: initialTargetPage,
                 duration: Duration.zero,
               );
-              pdfNavDebug('initial goToPage done: page ${controller.isReady ? controller.pageNumber : null}');
               if (!currentSession()) return;
               await Future.delayed(const Duration(milliseconds: 200));
             }
@@ -2013,7 +2011,6 @@ class _PdfBookScreenState extends State<PdfBookScreen>
         // בחירת המפרשים נטענת תמיד (לא תלוי ב-enablePerBookSettings); את הזום
         // מחיל LoadPerBookSettings בבלוק.
         final settings = await _loadPerBookSettings();
-        pdfNavDebug('per-book settings loaded: page ${controller.isReady ? controller.pageNumber : null}');
         if (!currentSession()) return;
         if (settings?.activeCommentators != null) {
           widget.tab.activeCommentators.clear();
@@ -2029,7 +2026,6 @@ class _PdfBookScreenState extends State<PdfBookScreen>
             // נעוצה: חלונית לא נעוצה הייתה מכסה את הספר בהצללה כבר בפתיחה.
             widget.tab.pinLeftPane.value = true;
             _setLeftPaneVisibility(true);
-            pdfNavDebug('left pane opened: page ${controller.isReady ? controller.pageNumber : null}');
           } else {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (currentSession()) {
@@ -4438,7 +4434,6 @@ class _PdfBookScreenState extends State<PdfBookScreen>
     }
 
     final newPage = widget.tab.pdfViewerController.pageNumber ?? 1;
-    pdfNavDebug('controller update: page $newPage jumping=$_isJumping initial=$_initialPageNumber');
 
     // Once the controller's spread catches up to the most recently initiated
     // target, the staleness window is closed — clear the override so future

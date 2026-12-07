@@ -11,6 +11,56 @@ enum WordMatchMode { all, anyWord, mostWords, atLeast }
 
 /// Otzaria's `UserRegexQuery._isWrapped`: longer than 2 chars, starts and
 /// ends with `/`, and no slash next to a space inside (`/a/ /b/` is words).
+/// A line-kind user regex (a pattern crossing spaces) sent to library search:
+/// the engine searches it only inside one book's text (ABI 45), so the app
+/// stops it before the engine and tells the user.
+class LineRegexInLibrarySearch implements Exception {
+  final String query;
+  const LineRegexInLibrarySearch(this.query);
+  @override
+  String toString() => 'LineRegexInLibrarySearch: a regex crossing spaces runs only inside a book';
+}
+
+/// One Otzaria word as the engine's [WordSpec] (appendix H: the app parses
+/// its own syntax into flags). Otzaria's mapping of `*`: a lone leading /
+/// trailing / both-edge `*` is the walk option (advanced_prefixes /
+/// advanced_suffixes / part_of_word); any other `*` / `?` is a wildcard
+/// pattern. [fuzzy]: the fuzzy mode's edit distance (wildcards stay
+/// wildcards).
+WordSpec otzariaWord(String w, {WordOptions? options, int? phrase, int? fuzzy}) {
+  final o = options ?? WordOptions();
+  if (w.contains('*') || w.contains('?')) {
+    final core = w.replaceAll(RegExp(r'^\*+|\*+$'), '');
+    if (!w.contains('?') && core.isNotEmpty && !core.contains('*')) {
+      final lead = w.startsWith('*'), trail = w.endsWith('*');
+      if (lead && trail) {
+        o.partOfWord = true;
+      } else if (lead) {
+        o.advancedPrefixes = true;
+      } else {
+        o.advancedSuffixes = true;
+      }
+      return WordSpec(core, options: o, phrase: phrase);
+    }
+    return WordSpec(w, options: o, wildcard: w, phrase: phrase);
+  }
+  if (fuzzy != null) o.fuzzyDistance = fuzzy;
+  return WordSpec(w, options: o, phrase: phrase);
+}
+
+/// A valid user regex query (`/.../`) as the engine's words: one regex word
+/// per space-separated part. A line regex (Otzaria's crossing-spaces kind)
+/// is rejected by library search: [LineRegexInLibrarySearch].
+SearchOptions userRegexOptions(String query, {int contextWords = 8}) {
+  final q = query.trim();
+  if (SeforimIndex.userRegexKind(q) == 'line') throw LineRegexInLibrarySearch(q);
+  final parts = q.substring(1, q.length - 1).split(RegExp(r'\s+')).where((p) => p.isNotEmpty);
+  return SearchOptions('', terms: [for (final p in parts) WordSpec(p, regex: p)], contextWords: contextWords);
+}
+
+/// Whether [o] searches regex words (the locator then marks every match).
+bool isRegexSearch(SearchOptions o) => o.terms.any((t) => t.regex != null);
+
 bool isUserRegex(String query) {
   final q = query.trim();
   return q.length > 2 &&
@@ -290,15 +340,6 @@ class OtzariaSearch {
     return s;
   }
 
-  /// A word as the engine's query syntax. The fuzzy mode sends the word
-  /// as typed with the per-word `fuzzy_distance` option ([_isFuzzyWord]),
-  /// which also takes distance 0 (the query syntax `~N` does not).
-  String _queryWord(String w) => w;
-
-  /// Whether word [w] is searched as a fuzzy word (wildcards stay wildcards).
-  bool _isFuzzyWord(String w) =>
-      mode == SearchMode.fuzzy && !w.contains('*') && !w.contains('?');
-
   /// [o] (Otzaria option keys) as the engine's global word options.
   SearchOptions _withOptions(SearchOptions s, Set<String> o) {
     // Otzaria's 3-letter root floor for grammatical affixes (acronyms exempt)
@@ -344,9 +385,8 @@ class OtzariaSearch {
       ignoreQuotes: d(OtzariaOption.ignoreGershayim),
       matchNikud: d(OtzariaOption.nikud),
       matchTeamim: d(OtzariaOption.teamim),
-      alternatives: [for (final a in alternatives) _queryWord(a)],
     );
-    return w.toJson().isEmpty ? null : w;
+    return w.toJson().isEmpty && alternatives.isEmpty ? null : w;
   }
 
   /// Negative word [i]'s options (Otzaria keys): its own set from
@@ -368,11 +408,10 @@ class OtzariaSearch {
   /// word sends only what differs from the global options, plus its
   /// alternatives (negativeAlternativeWords, Aramaic translations); the
   /// acronym option ORs the negative query's acronym phrases into it.
-  ExcludeOptions? _exclude() {
+  ExcludeOptions? _exclude(List<WordSpec> negatives) {
     final words = _negativeWords();
     if (words.isEmpty) return null;
     final global = _globalSet();
-    final perWord = <int, WordOptions>{};
     final options = [for (var i = 0; i < words.length; i++) _negativeOptionsFor(i)];
     for (var i = 0; i < words.length; i++) {
       final o = options[i];
@@ -384,8 +423,9 @@ class OtzariaSearch {
         ...?negativeAlternativeWords[i],
         if (translate) ...?translations?.expansions(words[i]),
       ];
-      final w = _wordOverride(o, global, alts);
-      if (w != null) perWord[i] = w;
+      negatives.add(otzariaWord(words[i], options: _wordOverride(o, global, alts))
+        ..exclude = true
+        ..alternatives.addAll([for (final a in alts) otzariaWord(a)]));
     }
     // proximityScope: wordDistance → distance/order; sameParagraph → the
     // whole line, no limits.
@@ -394,8 +434,7 @@ class OtzariaSearch {
     // negativeCustomSpacing): the positive distance and order
     // sameSection: the engine drops every line of a section holding every
     // negative word (the index keeps each line's section id)
-    return ExcludeOptions(words.join(' '),
-        words: perWord,
+    return ExcludeOptions('',
         phraseAlternatives: _phraseAlternatives(words, (i) => options[i]),
         proximity: limits ? _proximity(words.length, null) : null,
         sameSection: negativeScope == NegativeScope.sameSection);
@@ -422,7 +461,7 @@ class OtzariaSearch {
   List<String> _negativeWords() => mode == SearchMode.advanced
       ? [
           for (final w in splitQueryWords(negativeQuery))
-            if (w.replaceAll(RegExp('[|%]'), '').isNotEmpty) _queryWord(w.replaceAll(RegExp('[|%]'), ''))
+            if (w.replaceAll(RegExp('[|%]'), '').isNotEmpty) w.replaceAll(RegExp('[|%]'), '')
         ]
       : const [];
 
@@ -434,7 +473,7 @@ class OtzariaSearch {
     // query or grouping); an invalid one is searched as words with every
     // option, as Otzaria's app does.
     if (isUserRegex(query) && SeforimIndex.userRegexKind(query) != 'invalid') {
-      return SearchOptions(query.trim(), contextWords: contextWords, userRegex: true);
+      return userRegexOptions(query, contextWords: contextWords);
     }
     // `|` and `%` are FtsLib syntax in the engine's query string: an Otzaria
     // word is literal, so they are dropped from it.
@@ -482,7 +521,7 @@ class OtzariaSearch {
         ? List<int?>.filled(words.length, null)
         : phrases;
     final global = _globalSet();
-    final perWord = <int, WordOptions>{};
+    final terms = <WordSpec>[];
     Set<String> optionsOf(int k) => {for (final i in merged[k]) ..._optionsFor(i)};
     for (var k = 0; k < words.length; k++) {
       final o = optionsOf(k);
@@ -502,19 +541,20 @@ class OtzariaSearch {
       if (mode == SearchMode.advanced && o.contains(OtzariaOption.aramaicTranslation) && translations == null) {
         warnings.add('option "${OtzariaOption.aramaicTranslation}" needs --dictionary (Otzaria assets/dictionary.json)');
       }
-      final w = _wordOverride(o, global, alts);
-      if (w != null) perWord[k] = w;
       // the request's edit distance, clamped to Otzaria's 0..2
-      if (_isFuzzyWord(words[k])) {
-        (perWord[k] ??= WordOptions()).fuzzyDistance = fuzzyDistance.clamp(0, 2).toInt();
-      }
+      final fuzzy = mode == SearchMode.fuzzy ? fuzzyDistance.clamp(0, 2).toInt() : null;
+      terms.add(otzariaWord(words[k], options: _wordOverride(o, global, alts), phrase: sentPhrases[k], fuzzy: fuzzy)
+        // a word-object alternative inherits no kind flag (fuzzy included): give it the word's
+        ..alternatives.addAll([for (final a in alts) otzariaWord(a, fuzzy: fuzzy)]));
     }
+    final negatives = <WordSpec>[];
+    final exclude = _exclude(negatives);
     final s = _withOptions(
       SearchOptions(
-        joinWithPhrases([for (final w in words) _queryWord(w)], sentPhrases),
-        words: perWord,
+        '',
+        terms: [...terms, ...negatives],
         contextWords: contextWords,
-        exclude: _exclude(),
+        exclude: exclude,
         phraseAlternatives: _phraseAlternatives(words, optionsOf),
       ),
       global,

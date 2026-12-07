@@ -329,7 +329,7 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
         offset: r.offset,
         limit: r.limit,
         withCounts: withCounts,
-        matchMode: o.userRegex
+        matchMode: tr.isRegexSearch(o)
             ? se.SnippetMatchMode.allMatches
             : se.SnippetMatchMode.bestWindow,
         grouping: switch (r.grouping) {
@@ -550,12 +550,12 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
     required String facetPrefix,
   }) => _facets(request, facetPrefix);
 
-  // ---- user regex `/.../` (the engine's Word / Sequence / Line kinds) ----
+  // ---- user regex `/.../` (the engine's word / words / line kinds; library search rejects line) ----
 
   static se.UserRegexKind _kind(String q) =>
       switch (se.SeforimIndex.userRegexKind(q.trim())) {
         'word' => se.UserRegexKind.singleWord,
-        'sequence' => se.UserRegexKind.wordSequence,
+        'words' => se.UserRegexKind.wordSequence,
         'line' => se.UserRegexKind.crossSpace,
         _ => se.UserRegexKind.invalid,
       };

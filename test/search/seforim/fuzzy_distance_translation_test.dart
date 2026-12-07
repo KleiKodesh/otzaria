@@ -3,7 +3,8 @@ import 'package:otzaria/search/seforim/request_translation.dart' as tr;
 import 'package:otzaria/search/seforim/seforim_search_engine_operations.dart';
 
 /// The fuzzy mode passes the request's distance (clamped to 0..2, as the old
-/// engine's `_fuzzyDistance`) as each word's `fuzzy_distance`.
+/// engine's `_fuzzyDistance`) as each word's `fuzzy_distance`, on the words
+/// sent as `terms` (ABI 47).
 void main() {
   Map<String, Object?> json(int distance, {String query = 'abc def'}) => tr.OtzariaSearch(
         query: query,
@@ -12,7 +13,7 @@ void main() {
       ).toOptions().toJson();
 
   List<Object?> distances(Map<String, Object?> j) =>
-      [for (final w in (j['words'] as Map).values) (w as Map)['fuzzy_distance']];
+      [for (final w in j['terms'] as List) (w as Map)['fuzzy_distance']];
 
   test('request distance is clamped to 0..2', () {
     expect(SeforimSearchEngineOperations.fuzzyDistanceOf(-3), 0);
@@ -24,7 +25,8 @@ void main() {
   for (final d in [0, 1, 2, 7]) {
     test('distance $d reaches every word', () {
       final j = json(d);
-      expect(j['query'], 'abc def');
+      expect(j.containsKey('query'), isFalse);
+      expect([for (final w in j['terms'] as List) (w as Map)['text']], ['abc', 'def']);
       expect(distances(j), List.filled(2, d.clamp(0, 2)));
     });
   }

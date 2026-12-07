@@ -1615,11 +1615,11 @@ packages:
     dependency: "direct main"
     description:
       path: "dart/seforim_search"
-      ref: "8c812958c981781b3eb3c3a7bac1140f64404b44"
-      resolved-ref: "8c812958c981781b3eb3c3a7bac1140f64404b44"
+      ref: "3ddd27e36cd5b2abc120714e1d146e40ab004418"
+      resolved-ref: "3ddd27e36cd5b2abc120714e1d146e40ab004418"
       url: "https://github.com/KleiKodesh/SeforimLibrarySearchEngine"
     source: git
-    version: "0.1.0"
+    version: "0.2.0"
   sentry:
     dependency: transitive
     description:

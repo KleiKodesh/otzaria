@@ -1615,8 +1615,8 @@ packages:
     dependency: "direct main"
     description:
       path: "dart/seforim_search"
-      ref: f566d5be76ddc78d89a4c4e7ac17bc69d86e2063
-      resolved-ref: "f566d5be76ddc78d89a4c4e7ac17bc69d86e2063"
+      ref: "8c812958c981781b3eb3c3a7bac1140f64404b44"
+      resolved-ref: "8c812958c981781b3eb3c3a7bac1140f64404b44"
       url: "https://github.com/KleiKodesh/SeforimLibrarySearchEngine"
     source: git
     version: "0.1.0"

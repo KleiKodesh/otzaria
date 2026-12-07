@@ -135,7 +135,7 @@ dependencies:
     git:
       url: https://github.com/KleiKodesh/SeforimLibrarySearchEngine
       path: dart/seforim_search
-      ref: 1c70d9f94e288054b9f65a609718ca58c64dfcb6
+      ref: 8c812958c981781b3eb3c3a7bac1140f64404b44
   # חוזה הדיווחים מול השרת, משותף עם "עדכוני אוצריא" (Dart טהור).
   otzaria_report_contract:
     path: packages/otzaria_report_contract

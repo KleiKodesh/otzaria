@@ -135,6 +135,11 @@ class TantivyDataProvider {
   /// format is rebuilt by the engine when the library opens.
   bool get requiresManualReindex => false;
 
+  /// True (once) when the engine recreated the user index from an older
+  /// layout: the user's own documents must be indexed again even with
+  /// automatic index updates off.
+  bool takeUserIndexRebuilt() => SeforimBackend.instance.takeUserIndexRebuilt();
+
   /// Reopens the library and reads the index state again. False only when
   /// throttled; [force] bypasses the five-second limit.
   Future<bool> reopenIndex({bool force = false}) =>

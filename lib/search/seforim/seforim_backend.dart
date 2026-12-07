@@ -435,6 +435,19 @@ class SeforimBackend {
   /// Bumped whenever the library is reopened: sessions over an older one end.
   int get generation => _generation;
 
+  /// True when the engine recreated the user index from an older layout in
+  /// this run of the app (its documents are gone). Read once by the startup
+  /// indexing decision ([takeUserIndexRebuilt]).
+  bool _userIndexRebuilt = false;
+
+  /// Returns whether the user index was recreated, and clears it: one
+  /// re-feed per rebuild.
+  bool takeUserIndexRebuilt() {
+    final r = _userIndexRebuilt;
+    _userIndexRebuilt = false;
+    return r;
+  }
+
   /// Bumped by [close]: an open still running when it closed discards its
   /// result instead of making the closer wait for it.
   int _openEpoch = 0;
@@ -478,11 +491,20 @@ class SeforimBackend {
           dir,
           source: source,
           closeSource: true,
-          userIndexDir: userDir,
-          createUserIndex: fresh,
         );
       } catch (_) {
         source.close();
+        rethrow;
+      }
+      // the user index is opened here (not through open()) to learn whether
+      // the engine recreated it from an older layout: its documents are then
+      // gone and the next indexing run must feed them again
+      try {
+        if (await lib.openUserIndex(userDir, create: fresh)) {
+          _userIndexRebuilt = true;
+        }
+      } catch (_) {
+        await lib.close();
         rethrow;
       }
       final BookCatalog catalog;

@@ -6,6 +6,7 @@ import 'package:otzaria/indexing/utils/indexing_yield.dart';
 import 'package:otzaria/settings/engine/app_settings_store.dart';
 import 'package:otzaria/settings/engine/settings_repository.dart';
 import 'package:otzaria/data/book_identity.dart';
+import 'package:otzaria/search/seforim/seforim_index_writer.dart';
 import 'package:otzaria/data/data_providers/database_library_provider.dart';
 import 'package:otzaria/text_book/utils/inline_notes_utils.dart';
 import 'package:otzaria/text_book/models/book_notes.dart';
@@ -465,6 +466,28 @@ class IndexingRepository {
     return _tantivyDataProvider.requiresManualReindex;
   }
 
+  /// The user's own documents (not library books) missing from the index,
+  /// when the engine recreated the user index in this run; empty otherwise.
+  /// Consumes the rebuild mark: asked once, at startup.
+  List<Book> unindexedUserDocumentsAfterRebuild(Library library) {
+    if (!_tantivyDataProvider.takeUserIndexRebuilt()) return const [];
+    return booksForIndexing(
+          library.getIndexableBooks(),
+          includePdfBooks: true,
+          hidden: hiddenStore.load(),
+          library: library,
+          mode: indexUpdateMode(),
+        )
+        .where(
+          (book) =>
+              !SeforimIndexWriteEngine.isLibraryKey(
+                BookIdentity.indexedFilePath(book),
+              ) &&
+              !isBookIndexed(book),
+        )
+        .toList();
+  }
+
   /// האם קיימים ספרים בני-אינדוקס שאינם באינדקס. השוואה בזיכרון מול
   /// הרשימה שנקראה מהאינדקס עצמו - זולה מספיק לרוץ בכל עלייה.
   /// ספר שממתין להחלפה ([PendingReindexStore]) נחשב כחסר: תוכנו באינדקס ישן.
@@ -833,8 +856,9 @@ class IndexingRepository {
       if (canary?.recovering ?? false) {
         // ספר שהוחלף נשאר באינדקס החתום בתוכנו הישן — אינו מעיד שלא קרס.
         canary!.forgetIndexed(
-          (await (await _writer()).getIndexedFilePaths())
-              .where((key) => !pending.contains(key)),
+          (await (await _writer()).getIndexedFilePaths()).where(
+            (key) => !pending.contains(key),
+          ),
         );
       }
       prefetcher = PdfExtractionPrefetcher(

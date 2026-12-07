@@ -552,13 +552,7 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
 
   // ---- user regex `/.../` (the engine's word / words / line kinds; library search rejects line) ----
 
-  static se.UserRegexKind _kind(String q) =>
-      switch (se.SeforimIndex.userRegexKind(q.trim())) {
-        'word' => se.UserRegexKind.singleWord,
-        'words' => se.UserRegexKind.wordSequence,
-        'line' => se.UserRegexKind.crossSpace,
-        _ => se.UserRegexKind.invalid,
-      };
+  static se.UserRegexKind _kind(String q) => se.parseUserRegex(q.trim()).kind;
 
   @override
   Stream<UserRegexStreamUpdate> searchUserRegexStream(

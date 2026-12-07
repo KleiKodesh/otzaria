@@ -1327,6 +1327,8 @@ class MainWindowScreenState extends State<MainWindowScreen>
       return;
     }
 
+    final userDocuments = _indexingRepository
+        .unindexedUserDocumentsAfterRebuild(library);
     final pendingReconciliation = _pendingHiddenReconciliation(
       library,
       onSettled: _onStartupIndexingSettled,
@@ -1336,6 +1338,7 @@ class MainWindowScreenState extends State<MainWindowScreen>
       autoUpdateIndex: autoUpdateIndex,
       hasUnindexedBooks: hasUnindexedBooks,
       hasPendingHiddenReconciliation: pendingReconciliation != null,
+      hasUnindexedUserDocuments: userDocuments.isNotEmpty,
     );
 
     switch (decision) {
@@ -1372,6 +1375,17 @@ class MainWindowScreenState extends State<MainWindowScreen>
         _tryStartDeferredStartupWork();
         context.read<IndexingBloc>().add(
           StartIndexing(library, onSettled: _onStartupIndexingSettled),
+        );
+        return;
+      case StartupIndexingDecision.refeedUserDocuments:
+        _startupWorkGate.markIndexingDecisionResolved(expectIndexing: true);
+        _tryStartDeferredStartupWork();
+        context.read<IndexingBloc>().add(
+          RunIndexing(
+            library,
+            books: userDocuments,
+            onSettled: _onStartupIndexingSettled,
+          ),
         );
         return;
       case StartupIndexingDecision.checkIndexStatus:

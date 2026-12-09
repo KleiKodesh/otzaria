@@ -16,27 +16,27 @@ on:
       build_windows_arm64:
         description: בניית גרסת Windows ARM64
         type: boolean
-        default: true
+        default: false
       build_linux:
         description: בניית גרסת Linux
         type: boolean
-        default: true
+        default: false
       build_android:
         description: בניית גרסת Android
         type: boolean
-        default: true
+        default: false
       build_macos:
         description: בניית גרסת macOS
         type: boolean
-        default: true
+        default: false
       create_release:
         description: יצירת release ב-GitHub
         type: boolean
-        default: true
+        default: false
       announce_release:
         description: פרסום הודעה בפורום והתראה בימות המשיח
         type: boolean
-        default: true
+        default: false
       new_version:
         description: "העלאת גרסה (X.Y.Z) לפני הבנייה: מריץ את סקריפט הגרסה, מקמט לענף הזה ובונה מהקומיט החדש. ריק = בלי שינוי גרסה"
         type: string

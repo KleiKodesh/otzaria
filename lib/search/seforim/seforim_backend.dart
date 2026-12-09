@@ -2,6 +2,7 @@
 // builds the index on first run with progress, and maps the app's book
 // identities and facets onto the engine's book ids.
 import 'dart:async';
+import 'dart:isolate';
 import 'package:otzaria/search/utils/book_fingerprints.dart';
 import 'dart:io';
 
@@ -205,6 +206,42 @@ class BookCatalog {
   }
 }
 
+/// The build position after each real book, in the build's catalog order
+/// (footnote books count toward the book they follow).
+List<int> _bookLineEnds(String dbPath) {
+  final db = appSeforimOpener(dbPath)();
+  try {
+    final counts = db.bookLineCounts();
+    final ends = <int>[];
+    var position = 0;
+    for (final id in db.catalogBookOrder()) {
+      position += counts[id] ?? 0;
+      if (isVirtualId(id)) {
+        if (ends.isNotEmpty) ends.last = position;
+      } else {
+        ends.add(position);
+      }
+    }
+    return ends;
+  } finally {
+    db.close();
+  }
+}
+
+/// How many of [ends] lie at or before [position].
+int _booksBefore(List<int> ends, int position) {
+  var lo = 0, hi = ends.length;
+  while (lo < hi) {
+    final mid = (lo + hi) >> 1;
+    if (ends[mid] <= position) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
 /// The open seforim-engine backend (one per app run).
 class SeforimBackend {
   SeforimBackend._();
@@ -212,6 +249,9 @@ class SeforimBackend {
 
   /// Index build / update progress for the UI (null when idle).
   final progress = ValueNotifier<IndexBuildProgress?>(null);
+
+  /// Books done of a running full build (null until the book bounds are read).
+  final bookProgress = ValueNotifier<({int done, int total})?>(null);
 
   Future<(SeforimLibrary, BookCatalog)>? _opening;
 
@@ -453,17 +493,34 @@ class SeforimBackend {
       await _migrateLegacyIndexes();
       await removeForeignIndex(await AppPaths.getIndexPath());
       final dir = await indexDir();
+      // the engine reports nothing while it prepares the build
+      progress.value = const IndexBuildProgress(IndexBuildStage.indexing, 0, 0);
+      List<int>? bookEnds;
+      Future<void>? readingBookEnds;
       await for (final p in SeforimLibrary.buildOrUpdateIndex(
         appSeforimOpener(dbPath),
         dir,
         options: indexOptions,
       )) {
         progress.value = p;
+        if (p.stage == IndexBuildStage.indexing && p.total > 0) {
+          readingBookEnds ??= Isolate.run(() => _bookLineEnds(dbPath))
+              .then<void>((ends) => bookEnds = ends)
+              .catchError((Object e) => debugPrint('seforim: book bounds: $e'));
+          final ends = bookEnds;
+          if (ends != null) {
+            bookProgress.value = (
+              done: _booksBefore(ends, p.done),
+              total: ends.length,
+            );
+          }
+        }
         if (p.stage == IndexBuildStage.indexing && p.done % 500000 < 1000) {
           debugPrint('seforim index: $p');
         }
       }
       progress.value = null;
+      bookProgress.value = null;
       check();
       _generation++;
       // searches read seforim.db through the app's own connection
@@ -504,6 +561,7 @@ class SeforimBackend {
       return (lib, catalog);
     } catch (_) {
       progress.value = null;
+      bookProgress.value = null;
       if (epoch == _openEpoch) _opening = null;
       rethrow;
     }

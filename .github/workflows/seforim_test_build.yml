@@ -1,13 +1,13 @@
 name: Seforim engine test build
 
-# seforim-engine-terms branch: a downloadable Windows x64 test build of the app
+# dev branch: a downloadable Windows x64 test build of the app
 # on the seforim engine, published as a pre-release of this fork (tag
 # test-<short sha>). The engine library is built with cargo (the pinned prebuilt
 # release may not exist yet) and handed to the build hook as `source: file`.
 
 on:
   push:
-    branches: [seforim-engine-terms]
+    branches: [dev]
     paths:
       - .github/workflows/seforim_test_build.yml
   workflow_dispatch:
@@ -159,4 +159,4 @@ jobs:
           Compress-Archive -Path "$dir\*" -DestinationPath $zip
           gh release create "test-$sha" $zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease `
             --title "Seforim engine test build $sha" `
-            --notes "Test build of branch seforim-engine-terms ($sha) on SeforimLibrarySearchEngine 85cf876. Windows x64: unzip and run otzaria.exe. Not for general use."
+            --notes "Test build of branch dev ($sha) on SeforimLibrarySearchEngine 85cf876. Windows x64: unzip and run otzaria.exe. Not for general use."

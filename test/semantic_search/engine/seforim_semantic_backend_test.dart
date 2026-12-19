@@ -1,64 +1,20 @@
 // seforim-engine branch: the semantic backend over the KleiKodesh engine
 // (ported from the old adapter's tests). The engine and SQLite sit behind a
-// fake port; the session logic (window growth, grouping, admits, restart),
-// the mappings, the failures and the cancellation are the backend's own.
+// fake port: the mappings, the failures, the snippet painting and the calls
+// that stay on the port. The search session itself is the engine's Otzaria
+// layer (tested in the engine; live in semantic_engine_live.yml).
 import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otzaria/semantic_search/engine/engine_semantic_host.dart';
 import 'package:otzaria/semantic_search/engine/seforim_semantic_backend.dart';
 import 'package:otzaria/semantic_search/engine/semantic_engine_backend.dart';
 import 'package:otzaria/semantic_search/models/semantic_engine_models.dart';
 import 'package:otzaria/semantic_search/models/semantic_engine_types.dart';
 import 'package:otzaria/semantic_search/models/semantic_failure.dart';
-import 'package:otzaria/semantic_search/models/semantic_search_request.dart';
 import 'package:otzaria/semantic_search/repository/semantic_platform_support.dart';
 import 'package:seforim_search/seforim_search.dart' as se;
-
-se.HybridMeta meta({
-  int lexicalTotal = 0,
-  String? fallbackReason,
-  String? fallbackKind,
-  se.HybridRetrieval executed = se.HybridRetrieval.hybrid,
-}) => se.HybridMeta(
-  lexicalTotal,
-  false,
-  lexicalTotal,
-  false,
-  se.HybridRetrieval.hybrid,
-  executed,
-  fallbackKind == null,
-  fallbackReason,
-  fallbackKind,
-  false,
-  0,
-);
-
-se.FusedHit hit(int line, {int book = 1, int section = 0, double fused = 1, double? lexical = 1, bool stale = false}) =>
-    se.FusedHit(line, book, line, fused, lexical, null, lexical == null ? 'semantic' : 'lexical', 0, section, stale);
-
-/// An engine session over a fixed fused list: window(n) = its first n.
-class FakeSession implements SemanticHybridSessionPort {
-  FakeSession(this.hits, this.meta);
-  final List<se.FusedHit> hits;
-  final se.HybridMeta meta;
-  final windows = <int>[];
-  se.SearchCancelToken? lastCancel;
-  Completer<void>? pause;
-  bool closed = false;
-
-  @override
-  Future<se.HybridWindow> window(int window, {se.SearchCancelToken? cancel}) async {
-    windows.add(window);
-    lastCancel = cancel;
-    await pause?.future;
-    final cut = hits.take(window).toList();
-    return se.HybridWindow(cut, window, true, true, hits.length, meta);
-  }
-
-  @override
-  Future<void> close() async => closed = true;
-}
 
 class FakePainter implements SemanticSnippetPainter {
   @override
@@ -71,49 +27,15 @@ class _NoMark implements SemanticSnippetPainter {
 }
 
 class FakePort implements SeforimSemanticPort {
-  List<se.FusedHit> hits = [];
-  se.HybridMeta sessionMeta = meta();
-  final sessions = <FakeSession>[];
-  final hybridOptions = <se.HybridOptions>[];
   Map<int, String> texts_ = {};
   List<int>? Function(List<String> facets) books = (_) => null;
   Object? failure;
-  final opened = <String>[];
-  final loaded = <(String, String, String)>[];
-  bool vectorsClosed = false, embedderUnloaded = false;
-  Completer<void>? pause;
-  se.SemanticStatus statusValue = se.SemanticStatus.of(null, modelLoaded: false);
 
   @override
   int generation = 1;
 
   @override
-  Future<se.VectorSetInfo> openVectors(String dir) async {
-    if (failure case final f?) throw f;
-    opened.add(dir);
-    return const se.VectorSetInfo(
-      path: 'v',
-      generation: 1,
-      recoveredFromPrevious: false,
-      dims: 8,
-      codec: 'i8',
-      libraryVersion: 30,
-      libraryReleaseTag: 'v30',
-      segments: [],
-      slotsLive: 1,
-      slotsDead: 0,
-      books: 2,
-      booksMapped: 0,
-      booksUnmapped: 2,
-      bytesOnDisk: 1,
-    );
-  }
-
-  @override
-  Future<void> closeVectors() async => vectorsClosed = true;
-
-  @override
-  Future<se.SemanticStatus> status() async => statusValue;
+  Future<EngineSemanticHost> spawnHost() => throw UnsupportedError('no engine host in unit tests');
 
   @override
   Future<se.VectorsDirInfo> dirInfo(String dir) async {
@@ -146,13 +68,6 @@ class FakePort implements SeforimSemanticPort {
     });
   }
 
-  @override
-  Future<void> loadEmbedder(String modelDir, String ortLibrary, String graphFile) async =>
-      loaded.add((modelDir, ortLibrary, graphFile));
-
-  @override
-  Future<void> unloadEmbedder() async => embedderUnloaded = true;
-
   final compacted = <(String, int?)>[];
 
   @override
@@ -177,18 +92,6 @@ class FakePort implements SeforimSemanticPort {
   Future<List<int>?> booksFor(List<String> facets) async => books(facets);
 
   @override
-  Future<SemanticHybridSessionPort> hybrid(String query, se.HybridOptions options) async {
-    hybridOptions.add(options);
-    final allowed = options.books;
-    final s = FakeSession([
-      for (final h in hits)
-        if (allowed == null || allowed.contains(h.bookId)) h,
-    ], sessionMeta)..pause = pause;
-    sessions.add(s);
-    return s;
-  }
-
-  @override
   Future<Map<int, SemanticLinePlace>> places(List<(int, int)> lines) async => {
     for (final (id, book) in lines)
       id: SemanticLinePlace(title: 'book $book', reference: 'ref $id', filePath: 'id:$book', segment: id),
@@ -199,15 +102,6 @@ class FakePort implements SeforimSemanticPort {
     for (final id in lineIds) id: SemanticLineText(texts_[id] ?? 'line $id'),
   };
 
-  /// The engine's line hash stand-in: equal texts, equal hashes.
-  @override
-  Future<Map<int, int>> lineHashes(List<int> lineIds) async {
-    hashesAsked.add(lineIds);
-    return {for (final id in lineIds) id: (texts_[id] ?? 'line $id').hashCode | 1};
-  }
-
-  final hashesAsked = <List<int>>[];
-
   @override
   SemanticSnippetPainter painter(String query, {required bool exact}) => FakePainter();
 
@@ -215,45 +109,7 @@ class FakePort implements SeforimSemanticPort {
   Future<List<se.PassageTarget?>> passageTargets(List<SemanticHighlightTarget> targets) async => [
     for (final t in targets) t.id == BigInt.zero ? null : se.PassageTarget('line ${t.id}', window: t.window),
   ];
-
-  String? highlightQuery;
-
-  @override
-  Future<List<se.PassageHighlight>> passageHighlights(
-    String query,
-    List<se.PassageTarget> targets,
-    int chunkingIdentity,
-  ) async {
-    highlightQuery = query;
-    if (failure case final f?) throw f;
-    return [for (final t in targets) se.PassageHighlight('<mark>${t.text}</mark>', true, 0.5)];
-  }
 }
-
-Future<void> waitUntil(bool Function() condition) async {
-  for (var i = 0; i < 200 && !condition(); i++) {
-    await Future<void>.delayed(const Duration(milliseconds: 5));
-  }
-}
-
-SemanticSearchRequest request({
-  int limit = 2,
-  int offset = 0,
-  List<String> facets = const ['/'],
-  SemanticGroupingMode? grouping,
-}) => SemanticSearchRequest(
-  query: 'q',
-  facets: facets,
-  limit: limit,
-  offset: offset,
-  lexicalMode: kSmartSearchLexicalMode,
-  fuzzyMaxDistance: kSmartSearchFuzzyMaxDistance,
-  grouping: grouping,
-);
-
-List<String> entries(Object session) => [
-  for (final (card, siblings) in SeforimSemanticBackend.sessionEntriesForTest(session)) '$card:${siblings.join(',')}',
-];
 
 void main() {
   late FakePort port;
@@ -316,22 +172,6 @@ void main() {
     setUp(() async => dir = await Directory.systemTemp.createTemp('seforim-semantic-'));
     tearDown(() async => dir.delete(recursive: true));
 
-    test('maps nothing (the engine resolves hits lazily) and loads the query model', () async {
-      final model = File('${dir.path}/query.int8.onnx')..writeAsStringSync('x');
-      final ort = File('${dir.path}/ort.dll')..writeAsStringSync('x');
-      await backend.open(
-        SemanticOpenRequest(
-          vectorsDir: 'v',
-          modelPath: model.path,
-          modelIdentityJson: '{"chunking_identity": 7}',
-          onnxRuntimePath: ort.path,
-        ),
-      );
-      expect(port.opened, ['v']);
-      expect(port.loaded.single.$2, ort.path);
-      expect(port.loaded.single.$3, 'query.int8.onnx');
-    });
-
     test('a missing model or ONNX Runtime is named', () async {
       await expectLater(
         backend.open(SemanticOpenRequest(vectorsDir: 'v', modelPath: '${dir.path}/none.onnx', modelIdentityJson: '{}')),
@@ -357,7 +197,6 @@ void main() {
     expect(s.state, SemanticBackendState.notConfigured);
     expect(s.errorKind, SemanticFailureKind.notConfigured);
     await backend.disable();
-    expect(port.vectorsClosed && port.embedderUnloaded, isTrue);
     expect(SeforimSemanticBackend.mapStatus(se.SemanticStatus.of(null, modelLoaded: false)).rawState, 'notConfigured');
   });
 
@@ -367,135 +206,8 @@ void main() {
     expect(m['fusion_strategy'], {'strategy': 'rrf', 'k': 42});
     expect(m['semantic_threshold'], 0.3);
     expect((m['alpha_by_query_type'] as Map)['quoted_phrase'], config.alphaQuotedPhrase);
-    port.hits = [hit(1)];
-    await backend.search(request(), cancel: SemanticCancelHandle());
-    expect(port.hybridOptions.single.ranking, isEmpty);
-    expect(port.hybridOptions.single.lexicalMode, se.HybridLexicalMode.fuzzy);
-    expect(port.hybridOptions.single.fuzzyMaxDistance, 0);
-  });
-
-  test('pages: the window grows as Otzaria grows it, the session continues and reports', () async {
-    port.hits = [for (var i = 1; i <= 7; i++) hit(i, fused: 10.0 - i)];
-    port.sessionMeta = meta(lexicalTotal: 7);
-    final p0 = (await backend.search(request(limit: 2), cancel: SemanticCancelHandle())).response;
-    expect(p0.results.map((r) => r.id.toInt()), [1, 2]);
-    expect(p0.hasMore, isTrue);
-    expect(p0.sessionRestarted, isFalse);
-    expect(p0.lexicalTotalCount, 7);
-    expect(p0.results.first.title, 'book 1');
-    expect(p0.results.first.snippetHtml, '<b>line 1</b>');
-    expect(p0.results.first.isHighlighted, isTrue);
-    expect(p0.results.first.source, SemanticResultSource.lexical);
-    final s = port.sessions.single;
-    expect(s.windows, [5]); // 2 * (0 + 2) + 1
-    final p1 = (await backend.search(request(limit: 2, offset: 2), cancel: SemanticCancelHandle())).response;
-    expect(p1.results.map((r) => r.id.toInt()), [3, 4]);
-    expect(port.sessions, hasLength(1), reason: 'the same session continues');
-    expect(s.windows, [5], reason: 'the first window holds offset + limit + 1');
-    final p3 = (await backend.search(request(limit: 2, offset: 6), cancel: SemanticCancelHandle())).response;
-    expect(p3.results.map((r) => r.id.toInt()), [7]);
-    expect(p3.hasMore, isFalse);
-    expect(s.windows, [5, 17]); // max(2 * (6 + 2) + 1, 2 * 5)
-  });
-
-  test('a continuation whose session is gone restarts at the first page', () async {
-    port.hits = [hit(1), hit(2), hit(3)];
-    final r = (await backend.search(request(limit: 1, offset: 2), cancel: SemanticCancelHandle())).response;
-    expect(r.sessionRestarted, isTrue);
-    expect(r.results.single.id.toInt(), 1);
-  });
-
-  test('a first page searches again when the kept session fell back', () async {
-    port.hits = [hit(1)];
-    port.sessionMeta = meta(fallbackReason: 'semantic failed', fallbackKind: 'query_failed', executed: se.HybridRetrieval.lexicalOnly);
-    final r = (await backend.search(request(), cancel: SemanticCancelHandle())).response;
-    expect(r.fallbackKind, SemanticFailureKind.queryFailed);
-    expect(r.executedMode, SemanticExecutedMode.lexicalOnly);
-    await backend.search(request(), cancel: SemanticCancelHandle());
-    expect(port.sessions, hasLength(2));
-    expect(port.sessions.first.closed, isTrue);
-  });
-
-  test('no vector set: the lexical fallback reports not configured', () async {
-    port.hits = [hit(1)];
-    port.sessionMeta = meta(fallbackKind: 'not_configured', executed: se.HybridRetrieval.lexicalOnly);
-    final outcome = await backend.search(request(), cancel: SemanticCancelHandle());
-    expect(outcome.fallbackKind, SemanticFailureKind.notConfigured);
-    expect(outcome.response.semanticAvailable, isFalse);
-  });
-
-  test('same section: one card per (book, section), the rest its siblings; admitted once', () {
-    final s = SeforimSemanticBackend.newSessionForTest();
-    final hits = [
-      hit(1, section: 5),
-      hit(2, section: 6),
-      hit(3, section: 5),
-      hit(4, book: 2, section: 5),
-    ];
-    expect(SeforimSemanticBackend.admitWindow(s, hits, SemanticGroupingMode.sameSection, const {}), 3);
-    expect(entries(s), ['1:3', '2:', '4:']);
-    // the next window repeats them and adds a new line of a held section
-    SeforimSemanticBackend.admitWindow(s, [...hits, hit(9, section: 6), hit(10, section: 7)], SemanticGroupingMode.sameSection, const {});
-    expect(SeforimSemanticBackend.sessionEntriesForTest(s).map((e) => e.$1), [1, 2, 4, 10]);
-  });
-
-  test('identical text: grouped by the engine line hash; a line without one is its own', () {
-    final s = SeforimSemanticBackend.newSessionForTest();
-    SeforimSemanticBackend.admitWindow(s, [hit(1), hit(2), hit(3), hit(4)], SemanticGroupingMode.identicalText, {
-      1: 11,
-      2: 22,
-      3: 11,
-    });
-    expect(entries(s), ['1:3', '2:', '4:']);
-  });
-
-  test('grouped search: siblings in the card, the group count reported', () async {
-    port.hits = [hit(1), hit(2), hit(3)];
-    port.texts_ = {1: 'same', 2: 'other', 3: 'same'};
-    final r = (await backend.search(request(limit: 5, grouping: SemanticGroupingMode.identicalText), cancel: SemanticCancelHandle())).response;
-    expect(r.results.map((x) => x.id.toInt()), [1, 2]);
-    expect(r.results.first.mergedCount, 2);
-    expect(r.results.first.merged.single.id.toInt(), 3);
-    expect(r.groupCount, 2);
-    expect(port.hashesAsked.single, [1, 2, 3]);
-  });
-
-  test('Otzaria-compat is on; a stale hit keeps its snippet with the stale status', () async {
-    port.hits = [hit(1, stale: true), hit(2)];
-    final r = (await backend.search(request(limit: 5), cancel: SemanticCancelHandle())).response;
-    expect(port.hybridOptions.single.otzariaCompat, isTrue);
-    expect(r.results.map((x) => x.textStatus), [TextStatus.stale, TextStatus.ok]);
-    expect(r.results.first.snippetHtml, isNotEmpty);
-  });
-
-  test('search: cancelling stops the step through the engine token', () async {
-    port.hits = [hit(1)];
-    final cancel = SemanticCancelHandle();
-    final pause = Completer<void>();
-    port.pause = pause;
-    final future = backend.search(request(), cancel: cancel);
-    await waitUntil(() => port.sessions.isNotEmpty && port.sessions.single.windows.isNotEmpty);
-    final s = port.sessions.single;
-    cancel.cancel();
-    pause.complete();
-    await expectLater(future, throwsA(isA<SemanticFailure>().having((f) => f.kind, 'kind', SemanticFailureKind.cancelled)));
-    expect(s.lastCancel, isNotNull);
-  });
-
-  test('passage highlights stay aligned with the targets; a gone line is not marked', () async {
-    final out = await backend.passageHighlights(
-      'q',
-      [
-        SemanticHighlightTarget(filePath: 'id:1', id: BigInt.from(5), window: 2),
-        SemanticHighlightTarget(filePath: 'id:1', id: BigInt.zero),
-      ],
-      cancel: SemanticCancelHandle(),
-    );
-    expect(port.highlightQuery, 'q');
-    expect(out.map((h) => h.isHighlighted), [true, false]);
-    expect(out.first.snippetHtml, '<mark>line 5</mark>');
-    expect(out.first.spanScore, 0.5);
-    expect(out.last.id, BigInt.zero);
+    // the engine layer's config carries the same fields to the same profile
+    expect(SeforimSemanticBackend.engineRankingOf(config).toEngineProfile(), m);
   });
 
   test('coverage maps the engine count of the live library', () async {
@@ -513,11 +225,8 @@ void main() {
   });
 
   test('the embedded window is shown first; the line when the window has no highlight', () async {
-    port.hits = [hit(1, fused: 2), hit(2, fused: 1)];
-    port.windows = {1: 'window of 1', 2: 'window of 2'};
-    final lexical = (await backend.search(request(limit: 2), cancel: SemanticCancelHandle())).response;
-    // FakePainter highlights every lexical text: the window wins
-    expect(lexical.results.map((r) => r.snippetHtml), ['<b>window of 1</b>', '<b>window of 2</b>']);
+    // a highlighted window wins
+    expect(SeforimSemanticBackend.paintShown(FakePainter(), 'line', 'window', lexical: true), ('<b>window</b>', true));
     final none = SeforimSemanticBackend.paintShown(_NoMark(), 'line', 'window', lexical: true);
     expect(none, ('line', false));
     expect(SeforimSemanticBackend.paintShown(_NoMark(), 'line', 'window', lexical: false), ('window', false));
@@ -541,12 +250,4 @@ void main() {
     expect(SeforimLibraryPort.isUserLineId(7), isFalse);
   });
 
-  test('the same facets in another order keep the session', () async {
-    port.hits = [hit(1), hit(2), hit(3)];
-    port.books = (_) => null;
-    await backend.search(request(limit: 1, facets: ['/a', '/b']), cancel: SemanticCancelHandle());
-    final r = (await backend.search(request(limit: 1, offset: 1, facets: ['/b', '/a']), cancel: SemanticCancelHandle())).response;
-    expect(r.sessionRestarted, isFalse);
-    expect(port.sessions, hasLength(1));
-  });
 }

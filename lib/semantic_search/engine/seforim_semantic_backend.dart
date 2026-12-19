@@ -1,17 +1,12 @@
 // seforim-engine branch: semantic search on the KleiKodesh engine
-// (seforim_search). The engine opens Otzaria's downloaded vector set
-// read-only, scans it, and fuses it with its lexical side (Otzaria's hybrid
-// session, Otzaria's former search engine 7.2.0 `search_semantic`); this backend does
-// the host's part of Otzaria's session, as the engine's README assigns it.
-// Opening a set maps nothing: the engine resolves each search's hits lazily
-// by its chunk key column (Otzaria's semantic resolver) and asks for the
-// rows it needs (`need_rows`), which come from seforim.db on one long-lived
-// helper isolate ([SemanticRowsReader]). This backend loads the query model,
-// runs the session per request (the window grown as Otzaria grows it,
-// grouped by (book, section) or by the engine's line hash,
-// a group admitted only when neither its key nor its line is held), titles,
-// references and text status from SQLite, and the snippet painting with the
-// engine's index highlight matchers.
+// (seforim_search). The search itself is the engine's own Otzaria layer
+// (package:seforim_search/otzaria_semantic.dart: openSemanticArtifact, the
+// hybrid session with Otzaria's window growth, grouping and restarts, passage
+// highlights), run on a helper isolate ([EngineSemanticHost]). This backend
+// keeps the host's part: the facet filter, titles, references and text status
+// from SQLite, the embedded window shown, and the snippet painting with the
+// engine's index highlight matchers; installs, verification, coverage and
+// compaction stay on the engine calls they used.
 import 'package:otzaria/library/hidden/hidden_library_store.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -25,7 +20,6 @@ import 'package:otzaria/search/seforim/app_seforim_db.dart'
     show openAppSeforimConnection;
 import 'package:otzaria/search/seforim/seforim_backend.dart'
     show BookCatalog, SeforimBackend;
-import 'package:otzaria/search/seforim/semantic_rows_reader.dart';
 import 'package:otzaria/search/utils/facet_helper.dart' show FacetHelper;
 import 'package:otzaria/semantic_search/engine/seforim_vector_install.dart';
 import 'package:otzaria/semantic_search/engine/semantic_engine_backend.dart';
@@ -33,7 +27,8 @@ import 'package:otzaria/semantic_search/models/semantic_engine_models.dart';
 import 'package:otzaria/semantic_search/models/semantic_engine_types.dart';
 import 'package:otzaria/semantic_search/models/semantic_failure.dart';
 import 'package:otzaria/semantic_search/models/semantic_search_request.dart';
-import 'package:path/path.dart' as p;
+import 'package:otzaria/semantic_search/engine/engine_semantic_host.dart';
+import 'package:seforim_search/otzaria_semantic.dart' as os;
 import 'package:seforim_search/seforim_db.dart' as sdb;
 import 'package:seforim_search/seforim_search.dart' as se;
 
@@ -90,24 +85,17 @@ abstract interface class SemanticSnippetPainter {
   (String, bool) paint(String lineHtml, {required bool lexical});
 }
 
-/// One open hybrid session of the engine.
-abstract interface class SemanticHybridSessionPort {
-  Future<se.HybridWindow> window(int window, {se.SearchCancelToken? cancel});
-  Future<void> close();
-}
-
 /// What [SeforimSemanticBackend] needs from the engine and the app's
 /// databases (the real one: [SeforimLibraryPort]).
 abstract interface class SeforimSemanticPort {
   /// Bumped when the library reopens: sessions over an older one end.
   int get generation;
-  Future<se.VectorSetInfo> openVectors(String dir);
-  Future<void> closeVectors();
-  Future<se.SemanticStatus> status();
+
+  /// Starts the engine's Otzaria backend ([EngineSemanticHost]) on the open
+  /// library's index and seforim.db.
+  Future<EngineSemanticHost> spawnHost();
   Future<se.VectorsDirInfo> dirInfo(String dir);
 
-  Future<void> loadEmbedder(String modelDir, String ortLibrary, String graphFile);
-  Future<void> unloadEmbedder();
   /// Compacts the set; [liveLibraryVersion] (Otzaria's): the library version
   /// the app holds; when it is the set's, the live library is fed so records
   /// are re-anchored on their live lines and stale ones pruned.
@@ -118,13 +106,9 @@ abstract interface class SeforimSemanticPort {
 
   /// The engine book filter of the app's facets (null = every book).
   Future<List<int>?> booksFor(List<String> facets);
-  Future<SemanticHybridSessionPort> hybrid(String query, se.HybridOptions options);
   Future<Map<int, SemanticLinePlace>> places(List<(int lineId, int bookId)> lines);
   Future<Map<int, SemanticLineText>> texts(List<int> lineIds);
 
-  /// Each line's hash in the engine's index (Otzaria's `lineHash`, 0 = none):
-  /// what identical-text grouping keys on.
-  Future<Map<int, int>> lineHashes(List<int> lineIds);
   SemanticSnippetPainter painter(String query, {required bool exact});
 
   /// The passage target of each highlight target (null: its line is gone).
@@ -133,30 +117,22 @@ abstract interface class SeforimSemanticPort {
   /// The embedded window text of each target (Otzaria's
   /// `embedded_window_texts`), null where the line itself is shown.
   Future<List<String?>> windowTexts(List<se.PassageTarget?> targets, int chunkingIdentity);
-  Future<List<se.PassageHighlight>> passageHighlights(
-    String query,
-    List<se.PassageTarget> targets,
-    int chunkingIdentity,
-  );
 }
 
 class _Entry {
-  _Entry(this.hit, this.siblings);
+  _Entry(this.hit, this.siblings, this.mergedCount);
   final se.FusedHit hit;
-  final List<se.FusedHit> siblings;
+
+  /// The group's other lines shown with it: (line id, book id).
+  final List<(int, int)> siblings;
+  final int mergedCount;
 }
 
+/// One result list: the engine's session of that id.
 class _Session {
-  _Session(this.engine);
-  final SemanticHybridSessionPort engine;
-  final entries = <_Entry>[];
-  final heldLines = <int>{};
-  final heldKeys = <Object>{};
-  int window = 0;
-  bool exhausted = false;
-  se.HybridMeta? meta;
-  int? groupCount;
-  int? cappedRequest;
+  _Session(this.id);
+  final String id;
+  bool fellBack = false;
   SemanticSnippetPainter? painter;
   DateTime lastUse = DateTime.now();
 }
@@ -179,13 +155,70 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
   int _epoch = 0;
   final _sessions = <String, _Session>{};
 
+  /// The engine's Otzaria backend (vectors, model, hybrid sessions) and the
+  /// library generation it was opened on.
+  EngineSemanticHost? _host;
+  int _hostGeneration = -1;
+  SemanticOpenRequest? _opened;
+  Future<EngineSemanticHost>? _spawning;
+
+  /// The host on the current library: a reopened library (or a host closed by
+  /// [EngineSemanticHost.closeAll]) starts a new one, opened as before.
+  Future<EngineSemanticHost> _engine() async {
+    final generation = _port.generation;
+    final kept = _host;
+    if (kept != null && !kept.isClosed && _hostGeneration == generation) return kept;
+    final spawning = _spawning;
+    if (spawning != null) return spawning;
+    final started = _spawning = () async {
+      _host = null;
+      _sessions.clear();
+      await kept?.close();
+      final h = await _port.spawnHost();
+      _host = h;
+      _hostGeneration = _port.generation;
+      final opened = _opened;
+      if (opened != null) {
+        try {
+          await h.run(EngineOpen(_engineOpen(opened)));
+        } catch (_) {
+          // reported by the next status / search
+        }
+      }
+      return h;
+    }();
+    try {
+      return await started;
+    } finally {
+      _spawning = null;
+    }
+  }
+
+  static os.SemanticOpenRequest _engineOpen(SemanticOpenRequest r) => os.SemanticOpenRequest(
+    vectorsDir: r.vectorsDir,
+    modelPath: r.modelPath,
+    modelIdentityJson: r.modelIdentityJson,
+    onnxRuntimePath: r.onnxRuntimePath ?? defaultOnnxRuntimeLibrary(),
+  );
+
+  /// The engine backend's status as the app's.
+  static SemanticBackendStatus mapEngineStatus(os.SemanticBackendStatus s) => SemanticBackendStatus(
+    state: SemanticBackendState.values.byName(s.state.name),
+    rawState: s.rawState,
+    errorKind: s.errorKind == null ? null : SemanticFailureKind.values.byName(s.errorKind!.name),
+    lastError: s.lastError,
+    vectorsLibraryVersion: s.vectorsLibraryVersion,
+    vectorSegments: s.vectorSegments,
+    needsCompaction: s.needsCompaction,
+  );
+
   @override
   bool get supportsLongLineWindows => true;
 
   @override
   Future<SemanticBackendStatus> status() async {
     if (_vectorsDir == null) return mapStatus(se.SemanticStatus.of(null, modelLoaded: false));
-    return _guard(() async => mapStatus(await _port.status()));
+    return _guard(() async => mapEngineStatus(await (await _engine()).run(const EngineStatus())));
   }
 
   @override
@@ -227,15 +260,27 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
     await _closeSessions();
     _epoch++;
     _vectorsDir = null;
-    // maps nothing: the engine resolves hits lazily (its chunk key column)
-    await _port.openVectors(request.vectorsDir);
+    _opened = null;
+    _checkModelFiles(request);
+    // the engine's openSemanticArtifact: vectors + query model in one call,
+    // with Otzaria's identity check (maps nothing: hits resolve lazily)
+    final host = await _engine();
+    final status = await host.run(EngineOpen(_engineOpen(request)));
+    if (status.state != os.SemanticBackendState.ready) {
+      throw SemanticFailure(
+        status.errorKind == null
+            ? SemanticFailureKind.modelInvalid
+            : SemanticFailureKind.values.byName(status.errorKind!.name),
+        status.lastError ?? 'semantic set did not open',
+      );
+    }
+    _opened = request;
     _chunkingIdentity = chunkingIdentityOf(request.modelIdentityJson);
-    await _loadModel(request);
     _vectorsDir = request.vectorsDir;
-    return mapStatus(await _port.status());
+    return mapEngineStatus(status);
   });
 
-  Future<void> _loadModel(SemanticOpenRequest request) async {
+  void _checkModelFiles(SemanticOpenRequest request) {
     final model = File(request.modelPath);
     if (!model.existsSync()) {
       throw SemanticFailure(SemanticFailureKind.modelMissing, request.modelPath);
@@ -243,17 +288,6 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
     final ort = request.onnxRuntimePath ?? defaultOnnxRuntimeLibrary();
     if (request.onnxRuntimePath != null && !File(ort).existsSync()) {
       throw SemanticFailure(SemanticFailureKind.onnxRuntimeMissing, ort);
-    }
-    try {
-      await _port.loadEmbedder(p.dirname(model.path), ort, p.basename(model.path));
-    } on SemanticFailure {
-      rethrow;
-    } on se.SeforimEngineException catch (e) {
-      throw SemanticFailure(SemanticFailureKind.modelInvalid, e.message);
-    } on ArgumentError catch (e) {
-      throw SemanticFailure(SemanticFailureKind.onnxRuntimeUnusable, '$e');
-    } on StateError catch (e) {
-      throw SemanticFailure(SemanticFailureKind.onnxRuntimeUnusable, e.message);
     }
   }
 
@@ -265,10 +299,11 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
   }) => SeforimVectorInstall.withToken(cancel, (token) async {
     await _port.compact(vectorsDir, token, liveLibraryVersion: liveLibraryVersion);
     // the open set reads the new generation (the line mapping stays)
-    if (_vectorsDir == vectorsDir) {
+    final opened = _opened;
+    if (_vectorsDir == vectorsDir && opened != null) {
       await _closeSessions();
       _epoch++;
-      await _port.openVectors(vectorsDir);
+      await (await _engine()).run(EngineOpen(_engineOpen(opened)));
     }
   });
 
@@ -277,10 +312,9 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
     await _closeSessions();
     _epoch++;
     _vectorsDir = null;
-    await _guard(() async {
-      await _port.closeVectors();
-      await _port.unloadEmbedder();
-    });
+    _opened = null;
+    final host = _host;
+    if (host != null && !host.isClosed) await _guard(() => host.run(const EngineDisable()));
   }
 
   // -- search: Otzaria's session (search_semantic / expand_semantic_session) --
@@ -293,26 +327,10 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
   }) => SeforimVectorInstall.withToken(cancel, (token) async {
     final started = Stopwatch()..start();
     await _evictIdle();
-    final options = se.HybridOptions(
-      books: await _port.booksFor(request.facets),
-      foundationalBooks: await _port.booksFor(const [FacetHelper.baseDimensionFacet]),
-      ranking: ranking == null ? const {} : mapRanking(ranking),
-      retrieval: switch (request.retrievalMode) {
-        SemanticRetrievalMode.hybrid => se.HybridRetrieval.hybrid,
-        SemanticRetrievalMode.semanticOnly => se.HybridRetrieval.semanticOnly,
-        SemanticRetrievalMode.lexicalOnly => se.HybridRetrieval.lexicalOnly,
-      },
-      lexicalMode: switch (request.lexicalMode) {
-        SemanticLexicalMode.exact => se.HybridLexicalMode.exact,
-        SemanticLexicalMode.fuzzy => se.HybridLexicalMode.fuzzy,
-      },
-      fuzzyMaxDistance: request.effectiveFuzzyMaxDistance,
-      matchNikud: request.matchNikud,
-      matchTeamim: request.matchTaamim,
-      // Otzaria's handling of a library changed since the index or the
-      // vector set was built (re-check, plans, moved windows, stale marks)
-      otzariaCompat: true,
-    );
+    final host = await _engine();
+    final books = await _port.booksFor(request.facets);
+    final foundational = await _port.booksFor(const [FacetHelper.baseDimensionFacet]);
+    final engineRanking = ranking == null ? null : engineRankingOf(ranking);
     final key = jsonEncode([
       request.query,
       ([...{...request.facets}]..sort()),
@@ -322,7 +340,7 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
       request.grouping?.name,
       request.matchNikud,
       request.matchTaamim,
-      options.ranking,
+      ranking == null ? const {} : mapRanking(ranking),
       request.limit,
       _epoch,
       _port.generation,
@@ -330,45 +348,62 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
     // a continuation keeps its session; a first page searches again when the
     // kept session's semantic half failed (Otzaria)
     var kept = _sessions[key];
-    if (kept != null && request.offset == 0 && kept.meta?.fallbackReason != null) {
+    if (kept != null && request.offset == 0 && kept.fellBack) {
       _sessions.remove(key);
-      await kept.engine.close();
+      await _endSession(kept);
       kept = null;
     }
-    final sessionRestarted = request.offset > 0 && kept == null;
-    final offset = sessionRestarted ? 0 : request.offset;
-    final limit = request.limit;
-    final session = kept ?? _Session(await _port.hybrid(request.query, options));
+    final session = kept ?? _Session('otzaria-${_nextSession++}');
     _sessions[key] = session;
     session.lastUse = DateTime.now();
-
-    final wanted = offset + limit + 1;
-    while (session.entries.length < wanted && !session.exhausted) {
-      final requested = [2 * (offset + limit) + 1, 2 * session.window].reduce((a, b) => a > b ? a : b);
-      final window = requested > kMaxSemanticCandidateWindow ? kMaxSemanticCandidateWindow : requested;
-      final w = await session.engine.window(window, cancel: token);
-      final hashes = request.grouping == SemanticGroupingMode.identicalText
-          ? await _port.lineHashes([for (final h in w.hits) h.lineId])
-          : const <int, int>{};
-      // the window's groups, single lines included (Otzaria counts its grouped window)
-      session.groupCount = admitWindow(session, w.hits, request.grouping, hashes);
-      session.window = window;
-      session.meta = w.meta;
-      if (requested > kMaxSemanticCandidateWindow) session.cappedRequest = requested;
-      // Otzaria: `group_count.unwrap_or(total_count) <= window` (the
-      // window's groups when grouped, else its fused lines)
-      final fused = request.grouping == null ? w.fusedCount : session.groupCount!;
-      session.exhausted = (w.lexicalDone && w.semanticDone && fused <= window) ||
-          window >= kMaxSemanticCandidateWindow;
-    }
+    // the engine's Otzaria session: window growth, grouping (same section /
+    // identical text, one card per group, a line shown once), restarts
+    final outcome = await host.run(
+      EngineSearch(
+        os.SemanticSearchRequest(
+          query: request.query,
+          limit: request.limit,
+          offset: request.offset,
+          retrievalMode: switch (request.retrievalMode) {
+            SemanticRetrievalMode.hybrid => se.HybridRetrieval.hybrid,
+            SemanticRetrievalMode.semanticOnly => se.HybridRetrieval.semanticOnly,
+            SemanticRetrievalMode.lexicalOnly => se.HybridRetrieval.lexicalOnly,
+          },
+          lexicalMode: switch (request.lexicalMode) {
+            SemanticLexicalMode.exact => se.HybridLexicalMode.exact,
+            SemanticLexicalMode.fuzzy => se.HybridLexicalMode.fuzzy,
+          },
+          fuzzyMaxDistance: request.effectiveFuzzyMaxDistance,
+          matchNikud: request.matchNikud,
+          matchTaamim: request.matchTaamim,
+          books: books,
+          foundationalBooks: foundational,
+          paginationSessionId: session.id,
+          grouping: switch (request.grouping) {
+            SemanticGroupingMode.sameSection => se.HybridGrouping.sameSection,
+            SemanticGroupingMode.identicalText => se.HybridGrouping.identicalText,
+            null => null,
+          },
+        ),
+        engineRanking,
+      ),
+      cancel: cancel,
+    );
     if (cancel.isCancelled) throw const SemanticFailure(SemanticFailureKind.cancelled);
-
-    final hasMore = session.entries.length > offset + limit;
-    final page = session.entries.skip(offset).take(limit).toList();
+    final got = outcome.response;
+    session.fellBack = got.fallbackReason != null;
+    final sessionRestarted = got.sessionRestarted;
+    final hasMore = got.hasMore;
+    final page = [
+      for (final h in got.page.hits)
+        _Entry(h, [
+          for (final (line, book) in h.merged) (line, book),
+        ], h.mergedCount),
+    ];
     final places = await _port.places([
       for (final e in page) ...[
         (e.hit.lineId, e.hit.bookId),
-        for (final s in e.siblings) (s.lineId, s.bookId),
+        ...e.siblings,
       ],
     ]);
     final texts = await _port.texts([for (final e in page) e.hit.lineId]);
@@ -410,14 +445,14 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
           segment: BigInt.from(place.segment),
           isPdf: place.isPdf,
           filePath: place.filePath,
-          mergedCount: e.siblings.length + 1,
+          mergedCount: e.mergedCount,
           merged: [
-            for (final s in e.siblings)
-              if (places[s.lineId] case final sp?)
+            for (final (line, _) in e.siblings)
+              if (places[line] case final sp?)
                 MergedSibling(
                   title: sp.title,
                   reference: sp.reference,
-                  id: BigInt.from(s.lineId),
+                  id: BigInt.from(line),
                   segment: BigInt.from(sp.segment),
                   isPdf: sp.isPdf,
                   filePath: sp.filePath,
@@ -433,31 +468,20 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
         ),
       );
     }
-    final meta = session.meta;
-    var reason = meta?.fallbackReason;
-    if (session.cappedRequest case final requested?) {
-      final note = 'semantic candidate window capped at $kMaxSemanticCandidateWindow (requested $requested)';
-      if (!(reason ?? '').contains(note)) reason = reason == null ? note : '$reason; $note';
-    }
     final response = SemanticSearchResponse(
       results: results,
-      totalCount: meta?.totalCount ?? 0,
-      lexicalTotalCount: meta?.lexicalTotal ?? 0,
-      groupCount: request.grouping == null ? null : session.groupCount,
-      countsAreExact: meta?.countsAreExact ?? false,
+      totalCount: got.totalCount,
+      lexicalTotalCount: got.lexicalTotalCount,
+      groupCount: got.groupCount,
+      countsAreExact: got.countsAreExact,
       requestedMode: request.retrievalMode,
-      executedMode: switch (meta?.executedMode) {
-        se.HybridRetrieval.hybrid => SemanticExecutedMode.hybrid,
-        se.HybridRetrieval.semanticOnly => SemanticExecutedMode.semanticOnly,
-        se.HybridRetrieval.lexicalOnly => SemanticExecutedMode.lexicalOnly,
-        null => SemanticExecutedMode.disabled,
-      },
-      semanticAvailable: meta?.semanticAvailable ?? false,
-      fallbackReason: reason,
-      fallbackKind: fallbackKindOf(meta?.fallbackKind),
+      executedMode: SemanticExecutedMode.values.byName(got.executedMode.name),
+      semanticAvailable: got.semanticAvailable,
+      fallbackReason: got.fallbackReason,
+      fallbackKind: got.fallbackKind == null ? null : SemanticFailureKind.values.byName(got.fallbackKind!.name),
       latencyMs: BigInt.from(started.elapsedMilliseconds),
-      candidateWindowTruncated: (meta?.candidateWindowTruncated ?? false) || session.cappedRequest != null,
-      truncated: meta?.lexicalTruncated ?? false,
+      candidateWindowTruncated: got.candidateWindowTruncated,
+      truncated: got.truncated,
       hasMore: hasMore,
       sessionRestarted: sessionRestarted,
     );
@@ -479,56 +503,6 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
     return painter.paint(line, lexical: lexical);
   }
 
-  /// Groups one fused window in fused order (the first of a key is the
-  /// group's card, the rest its siblings; no grouping = one line a group) and
-  /// admits each group the session holds neither the key nor the line of
-  /// (Otzaria's `admits` / `take`). Returns the window's group count.
-  static int admitWindow(
-    Object session,
-    List<se.FusedHit> hits,
-    SemanticGroupingMode? grouping,
-    Map<int, int> textHashes,
-  ) {
-    final s = session as _Session;
-    final groups = <Object, _Entry>{};
-    for (final h in hits) {
-      final Object? key = switch (grouping) {
-        SemanticGroupingMode.sameSection => ('section', h.bookId, h.sectionId),
-        SemanticGroupingMode.identicalText => switch (textHashes[h.lineId] ?? 0) {
-          0 => null,
-          final hash => ('text', hash),
-        },
-        null => null,
-      };
-      final groupKey = key ?? ('line', h.lineId);
-      final g = groups[groupKey];
-      if (g == null) {
-        groups[groupKey] = _Entry(h, []);
-      } else {
-        g.siblings.add(h);
-      }
-    }
-    for (final MapEntry(key: key, value: g) in groups.entries) {
-      final grouped = key is (String, int, int) || (key is (String, int) && key.$1 == 'text');
-      if (s.heldLines.contains(g.hit.lineId) || (grouped && s.heldKeys.contains(key))) continue;
-      s.entries.add(g);
-      s.heldLines.add(g.hit.lineId);
-      for (final x in g.siblings) {
-        s.heldLines.add(x.lineId);
-      }
-      if (grouped) s.heldKeys.add(key);
-    }
-    return groups.length;
-  }
-
-  /// A fresh session object for [admitWindow] in tests.
-  static Object newSessionForTest() => _Session(_NoEngine());
-
-  /// The entries a test session holds: (card line, sibling lines).
-  static List<(int, List<int>)> sessionEntriesForTest(Object session) => [
-    for (final e in (session as _Session).entries) (e.hit.lineId, [for (final s in e.siblings) s.lineId]),
-  ];
-
   SemanticLinePlace _unknownPlace(se.FusedHit h) =>
       SemanticLinePlace(title: '', reference: '', filePath: 'id:${h.bookId}', segment: 0);
 
@@ -539,12 +513,12 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
         if (now.difference(e.value.lastUse) > sessionIdle) e.key,
     ];
     for (final k in idle) {
-      await _sessions.remove(k)?.engine.close();
+      await _endSession(_sessions.remove(k)!);
     }
     // a bounded cache: the least recently used goes first
     while (_sessions.length >= 16) {
       final oldest = _sessions.entries.reduce((a, b) => a.value.lastUse.isBefore(b.value.lastUse) ? a : b).key;
-      await _sessions.remove(oldest)?.engine.close();
+      await _endSession(_sessions.remove(oldest)!);
     }
   }
 
@@ -552,9 +526,44 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
     final all = _sessions.values.toList();
     _sessions.clear();
     for (final s in all) {
-      await s.engine.close();
+      await _endSession(s);
     }
   }
+
+  Future<void> _endSession(_Session s) async {
+    final host = _host;
+    if (host == null || host.isClosed) return;
+    try {
+      await host.run(EngineEndSession(s.id));
+    } catch (_) {}
+  }
+
+  int _nextSession = 0;
+
+  /// The app's ranking config as the engine layer's (the same fields).
+  static os.SemanticRankingConfig engineRankingOf(SemanticRankingConfig c) => os.SemanticRankingConfig(
+    fusion: os.SemanticFusion.values.byName(c.fusion.name),
+    rrfK: c.rrfK,
+    alphaOverride: c.alphaOverride,
+    alphaQuotedPhrase: c.alphaQuotedPhrase,
+    alphaExactReference: c.alphaExactReference,
+    alphaShort: c.alphaShort,
+    alphaMixed: c.alphaMixed,
+    alphaConceptual: c.alphaConceptual,
+    alphaUnknown: c.alphaUnknown,
+    bm25SaturationK: c.bm25SaturationK,
+    semanticThreshold: c.semanticThreshold,
+    agreementBonus: c.agreementBonus,
+    phraseMatchBonus: c.phraseMatchBonus,
+    rareTermBonus: c.rareTermBonus,
+    sectionCoverageBonus: c.sectionCoverageBonus,
+    duplicatePenalty: c.duplicatePenalty,
+    metadataRankingEnabled: c.metadataRankingEnabled,
+    candidateWindowMultiplier: c.candidateWindowMultiplier,
+    foundationalBonus: c.foundationalBonus,
+    foundationalCandidateShare: c.foundationalCandidateShare,
+    windowPenalty: c.windowPenalty,
+  );
 
   @override
   Future<List<SemanticPassageHighlight>> passageHighlights(
@@ -566,7 +575,7 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
     final present = planned.whereType<se.PassageTarget>().toList();
     final marked = present.isEmpty
         ? const <se.PassageHighlight>[]
-        : await _port.passageHighlights(query, present, _chunkingIdentity);
+        : await (await _engine()).run(EngineHighlights(query, present), cancel: cancel);
     if (cancel.isCancelled) throw const SemanticFailure(SemanticFailureKind.cancelled);
     var next = 0;
     return [
@@ -702,25 +711,6 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
   }
 }
 
-class _NoEngine implements SemanticHybridSessionPort {
-  @override
-  Future<se.HybridWindow> window(int window, {se.SearchCancelToken? cancel}) =>
-      Future.error(StateError('no engine'));
-  @override
-  Future<void> close() async {}
-}
-
-// -- the real port: the app's open seforim library and its SQLite --
-
-class _AsyncSession implements SemanticHybridSessionPort {
-  _AsyncSession(this._s);
-  final se.AsyncHybridSession _s;
-  @override
-  Future<se.HybridWindow> window(int window, {se.SearchCancelToken? cancel}) =>
-      _s.window(window, cancel: cancel);
-  @override
-  Future<void> close() => _s.close();
-}
 
 /// Paints with the engine's index highlight matcher (Otzaria's smart
 /// highlight of the query), cropped to [kSemanticSnippetBudget] around the
@@ -815,6 +805,8 @@ class IndexMatcherPainter implements SemanticSnippetPainter {
 
 /// [SeforimSemanticPort] over the app's open seforim library
 /// ([SeforimBackend]) and its seforim.db.
+// -- the real port: the app's open seforim library and its SQLite --
+
 class SeforimLibraryPort implements SeforimSemanticPort {
   Future<(sdb.SeforimLibrary, BookCatalog)> get _lib => SeforimBackend.instance.library();
 
@@ -829,16 +821,13 @@ class SeforimLibraryPort implements SeforimSemanticPort {
   int get generation => SeforimBackend.instance.generation;
 
   @override
-  Future<se.VectorSetInfo> openVectors(String dir) async => (await _lib).$1.openVectors(dir);
-
-  @override
-  Future<void> closeVectors() async => (await _lib).$1.closeVectors();
-
-  @override
-  Future<se.SemanticStatus> status() async {
-    final lib = (await _lib).$1;
-    final info = await lib.worker.vectorInfo();
-    return se.SemanticStatus.of(info, modelLoaded: await lib.worker.hasEmbedder());
+  Future<EngineSemanticHost> spawnHost() async {
+    await _lib; // the library index is built and open
+    return EngineSemanticHost.spawn(
+      indexDir: await SeforimBackend.indexDir(),
+      userIndexDir: await SeforimBackend.userIndexDir(),
+      dbPath: DatabaseConstants.getDatabasePath(),
+    );
   }
 
   @override
@@ -899,14 +888,6 @@ class SeforimLibraryPort implements SeforimSemanticPort {
         ? '﻿${utf8.decode(bytes.sublist(3), allowMalformed: true)}'
         : utf8.decode(bytes, allowMalformed: true);
   }
-
-  @override
-  Future<void> loadEmbedder(String modelDir, String ortLibrary, String graphFile) async {
-    await (await _lib).$1.loadEmbedder(modelDir, ortLibrary, graphFile: graphFile);
-  }
-
-  @override
-  Future<void> unloadEmbedder() async => (await _lib).$1.unloadEmbedder();
 
   @override
   Future<void> compact(String dir, se.SearchCancelToken cancel, {int? liveLibraryVersion}) async {
@@ -973,24 +954,6 @@ class SeforimLibraryPort implements SeforimSemanticPort {
 
   @override
   Future<List<int>?> booksFor(List<String> facets) async => (await _lib).$2.booksFor(facets, hidden: const HiddenLibraryStore().load());
-
-  /// The rows the engine's semantic resolver asks for, read from seforim.db
-  /// on one long-lived helper isolate (the app's sqlite, never the UI isolate).
-  final SemanticRowsReader _rows = SemanticRowsReader.instance;
-
-  @override
-  Future<SemanticHybridSessionPort> hybrid(String query, se.HybridOptions options) async =>
-      _AsyncSession(await (await _lib).$1.hybridSearch(query, options: options, rows: _rows.read));
-
-  @override
-  Future<Map<int, int>> lineHashes(List<int> lineIds) async {
-    if (lineIds.isEmpty) return const {};
-    final hashes = await (await _lib).$1.worker.lineHashes(lineIds);
-    return {
-      for (var i = 0; i < lineIds.length; i++)
-        if (hashes[i] != 0) lineIds[i]: hashes[i],
-    };
-  }
 
   @override
   Future<Map<int, SemanticLinePlace>> places(List<(int, int)> lines) async {
@@ -1147,12 +1110,4 @@ class SeforimLibraryPort implements SeforimSemanticPort {
     var next = 0;
     return [for (final t in targets) t == null ? null : texts[next++]];
   }
-
-  @override
-  Future<List<se.PassageHighlight>> passageHighlights(
-    String query,
-    List<se.PassageTarget> targets,
-    int chunkingIdentity,
-  ) async =>
-      (await _lib).$1.passageHighlights(query, targets, chunkingIdentity: chunkingIdentity == 0 ? null : chunkingIdentity);
 }

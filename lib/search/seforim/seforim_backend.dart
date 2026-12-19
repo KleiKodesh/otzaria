@@ -20,6 +20,7 @@ import 'package:otzaria/library/models/library.dart';
 import 'package:otzaria/models/book_source.dart';
 import 'package:otzaria/models/books.dart';
 import 'package:otzaria/search/book_facet.dart';
+import 'package:otzaria/semantic_search/engine/engine_semantic_host.dart';
 import 'package:otzaria/search/utils/facet_helper.dart';
 import 'package:path/path.dart' as p;
 import 'package:seforim_search/seforim_db.dart';
@@ -670,6 +671,8 @@ class SeforimBackend {
     _openEpoch++;
     // the semantic resolver's rows reader holds a seforim.db connection
     await SemanticRowsReader.instance.close();
+    // so does the engine's semantic backend (and the library index open)
+    await EngineSemanticHost.closeAll();
     if (o == null) return;
     // an open still running closes its own result (never waited for here:
     // it may be building the index, or waiting for seforim.db to reopen)

@@ -1,0 +1,183 @@
+// Live semantic search on the engine's Otzaria layer (seforim-engine branch),
+// run against the RELEASE build in CI (flutter drive --release). Real library
+// (seforim.db), the app's own download of the real model and vector set, then
+// the user's flow: semantic search tabs, hybrid and semantic only, a second
+// page, and a library line found by its own text. Asserts the results; logs
+// counts only (no Hebrew).
+// Run: flutter drive --release -d <windows|linux|macos>
+//   --driver=test_driver/integration_test.dart
+//   --target=integration_test/semantic_engine_live_test.dart
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:otzaria/app.dart';
+import 'package:otzaria/core/startup_timeline.dart';
+import 'package:otzaria/main.dart' as app;
+import 'package:otzaria/navigation/bloc/navigation_bloc.dart';
+import 'package:otzaria/navigation/bloc/navigation_event.dart';
+import 'package:otzaria/navigation/bloc/navigation_state.dart';
+import 'package:otzaria/search/seforim/seforim_backend.dart';
+import 'package:otzaria/search_feedback/search_feedback_service.dart';
+import 'package:otzaria/semantic_search/bloc/semantic_results_event.dart';
+import 'package:otzaria/semantic_search/bloc/semantic_results_state.dart';
+import 'package:otzaria/semantic_search/models/semantic_result_item.dart';
+import 'package:otzaria/semantic_search/repository/semantic_search_repository.dart';
+import 'package:otzaria/tabs/bloc/tabs_bloc.dart';
+import 'package:otzaria/tabs/bloc/tabs_event.dart';
+import 'package:otzaria/tabs/models/semantic_search_tab.dart';
+
+// queries as code points (no Hebrew in the log)
+const _queries = ['הלכות שבת', 'כיבוד אב ואם', 'תשובה ביום הכיפורים'];
+
+void _log(String s) {
+  // ignore: avoid_print
+  print('[SEMANTIC-LIVE] $s');
+}
+
+Future<void> _waitFor(bool Function() ready, String what, Duration timeout, {String Function()? state}) async {
+  final c = Stopwatch()..start();
+  var lastLog = 0;
+  while (!ready()) {
+    if (c.elapsed >= timeout) throw TimeoutException('waiting for $what ${state?.call() ?? ''}', timeout);
+    if (c.elapsedMilliseconds - lastLog >= 60000) {
+      lastLog = c.elapsedMilliseconds;
+      _log('waiting for $what: ${c.elapsed.inSeconds} s ${state?.call() ?? ''}');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+  }
+}
+
+String _plain(String html) => html
+    .replaceAll(RegExp(r'<[^>]*>'), '')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&')
+    .trim();
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('semantic search on the engine layer, live', (tester) async {
+    final savedOnError = FlutterError.onError;
+    final failures = <String>[];
+    void check(bool ok, String what) {
+      _log('${ok ? 'PASS' : 'FAIL'} $what');
+      if (!ok) failures.add(what);
+    }
+
+    try {
+      app.main(const []);
+      await _waitFor(
+        () => find.byType(App).evaluate().isNotEmpty && StartupTimeline.instance.toJson()['revealMs'] != null,
+        'app window',
+        const Duration(minutes: 30),
+      );
+      final open = Stopwatch()..start();
+      var opened = false;
+      Object? openError;
+      unawaited(SeforimBackend.instance.library().then((_) => opened = true, onError: (Object e) {
+        openError = e;
+        opened = true;
+      }));
+      await _waitFor(() => opened, 'library index', const Duration(minutes: 150));
+      if (openError != null) throw StateError('library open failed: $openError');
+      _log('library index ready in ${open.elapsed.inSeconds} s');
+
+      // model + vectors through the app's own download (consent as a user gives it)
+      final repo = SemanticSearchRepository.instance;
+      if (repo.availability.phase.name != 'ready') {
+        await SearchFeedbackService.instance.grant();
+        final dl = Stopwatch()..start();
+        var finished = false;
+        unawaited(repo.enableAndDownload().whenComplete(() => finished = true));
+        await _waitFor(() => finished, 'semantic download', const Duration(minutes: 90), state: () {
+          final a = repo.availability;
+          return 'phase=${a.phase.name} progress=${a.progress} failure=${a.failure}';
+        });
+        await repo.pendingJob;
+        _log('semantic data in ${dl.elapsed.inSeconds} s');
+      }
+      final a = repo.availability;
+      _log('semantic availability: phase=${a.phase.name} failure=${a.failure}');
+      check(a.phase.name == 'ready', 'semantic data ready');
+
+      final context = tester.element(find.byType(App));
+      final tabs = context.read<TabsBloc>();
+      final nav = context.read<NavigationBloc>();
+      nav.add(NavigateToScreen(Screen.reading));
+
+      Future<SemanticResultsState> run(String label, SemanticQueryOptions options) async {
+        final tab = SemanticSearchTab(options: options, runOnFirstShow: true);
+        final sw = Stopwatch()..start();
+        tabs.add(AddTab(tab));
+        await _waitFor(() {
+          final s = tab.resultsBloc.state.status;
+          return s != SemanticResultsStatus.initial && s != SemanticResultsStatus.loading;
+        }, 'search $label', const Duration(minutes: 20));
+        var s = tab.resultsBloc.state;
+        _log('$label: status=${s.status.name} items=${s.items.length} more=${s.morePages} '
+            'onlyLexical=${s.onlyLexical} in ${sw.elapsedMilliseconds} ms');
+        if (s.status == SemanticResultsStatus.loaded && s.morePages) {
+          final first = s.items.length;
+          final page2 = Stopwatch()..start();
+          tab.resultsBloc.add(const SemanticMoreResultsRequested());
+          await _waitFor(() {
+            final x = tab.resultsBloc.state;
+            return !x.isLoadingMore && x.items.length > first;
+          }, 'page 2 of $label', const Duration(minutes: 10));
+          s = tab.resultsBloc.state;
+          final ids = s.items.map((i) => i.id).toSet();
+          _log('$label page 2: items=${s.items.length} in ${page2.elapsedMilliseconds} ms');
+          check(ids.length == s.items.length, '$label: page 2 repeats no result');
+        }
+        return s;
+      }
+
+      SemanticResultItem? sample;
+      for (final (i, q) in _queries.indexed) {
+        final hybrid = await run('hybrid $i', SemanticQueryOptions(query: q));
+        check(hybrid.status == SemanticResultsStatus.loaded, 'hybrid $i loaded');
+        check(hybrid.items.isNotEmpty, 'hybrid $i has results');
+        check(!hybrid.onlyLexical, 'hybrid $i ran the semantic side');
+        check(hybrid.items.any((r) => r.semanticScore != null), 'hybrid $i has semantic hits');
+        check(hybrid.items.every((r) => r.title.isNotEmpty), 'hybrid $i results have titles');
+        final semantic = await run('semantic-only $i', SemanticQueryOptions(query: q, includeLexical: false));
+        check(semantic.status == SemanticResultsStatus.loaded, 'semantic-only $i loaded');
+        check(semantic.items.isNotEmpty, 'semantic-only $i has results');
+        check(semantic.items.every((r) => r.semanticScore != null), 'semantic-only $i: every hit is semantic');
+        sample ??= semantic.items.firstWhere(
+          (r) => _plain(r.snippetHtml).length >= 40,
+          orElse: () => semantic.items.first,
+        );
+      }
+
+      // a library line finds itself by meaning (its own text as the query)
+      final line = sample;
+      if (line != null) {
+        final text = _plain(line.snippetHtml);
+        final query = text.length > 200 ? text.substring(0, 200) : text;
+        final self = await run('self', SemanticQueryOptions(query: query, includeLexical: false));
+        final at = self.items.indexWhere((r) => r.id == line.id || r.merged.any((m) => m.id == line.id));
+        _log('self: line found at ${at < 0 ? 'none' : at + 1} of ${self.items.length}');
+        check(at >= 0 && at < 10, 'a line finds itself in the top 10 (semantic only)');
+        final hybrid = await run('self hybrid', SemanticQueryOptions(query: query));
+        final h = hybrid.items.indexWhere((r) => r.id == line.id || r.merged.any((m) => m.id == line.id));
+        check(h >= 0 && h < 10, 'a line finds itself in the top 10 (hybrid)');
+      } else {
+        check(false, 'a sample line for the self search');
+      }
+    } finally {
+      FlutterError.onError = savedOnError;
+    }
+    _log('failures: ${failures.length}');
+    for (final f in failures) {
+      _log('  $f');
+    }
+    expect(failures, isEmpty);
+  }, timeout: Timeout.none);
+}

@@ -258,17 +258,35 @@ jobs:
             test/semantic_search/semantic_personal_scope_engine_test.dart 2>&1 | sed 's/[^ -~]/?/g' | tail -15
           exit ${PIPESTATUS[0]}
 
-      - name: Release build, driven (integration_test)
+      # Flutter Driver does not run release builds: the app is built in release
+      # with the test as its entry point and the built executable is run; the
+      # test writes its log and exits 0 (passed) or 1.
+      - name: Release build with the live test as entry point
         if: steps.on.outputs.run == 'true'
-        timeout-minutes: 300
         run: |
           set -o pipefail
           start=$SECONDS
-          run=(flutter drive --release -d ${{ matrix.platform }} --driver=test_driver/integration_test.dart
-               --target=integration_test/semantic_engine_live_test.dart)
-          if [ "${{ runner.os }}" = Linux ]; then run=(xvfb-run -a "${run[@]}"); fi
-          "${run[@]}" 2>&1 | sed 's/[^ -~]/?/g' | grep -v "^\s*$" | tee "$RUNNER_TEMP/drive.log"
+          flutter build ${{ matrix.platform }} --release --target=integration_test/semantic_engine_live_test.dart \
+            --dart-define=LIVE_OUT="$RUNNER_TEMP/live" 2>&1 | sed 's/[^ -~]/?/g' | tail -25
           code=${PIPESTATUS[0]}
-          echo "DRIVE exit=$code in $((SECONDS-start)) s"
-          grep "SEMANTIC-LIVE" "$RUNNER_TEMP/drive.log" | grep -E "FAIL|failures" || true
+          echo "BUILD exit=$code in $((SECONDS-start)) s"
           exit $code
+
+      - name: Run the release app (live semantic search)
+        if: steps.on.outputs.run == 'true'
+        timeout-minutes: 280
+        run: |
+          case "${{ runner.os }}" in
+            Windows) exe=$(ls build/windows/x64/runner/Release/*.exe | head -1) ;;
+            macOS) app=$(ls -d build/macos/Build/Products/Release/*.app | head -1); exe="$app/Contents/MacOS/$(defaults read "$PWD/$app/Contents/Info" CFBundleExecutable)" ;;
+            *) exe=$(find build/linux/x64/release/bundle -maxdepth 1 -type f -perm -u+x | head -1) ;;
+          esac
+          echo "running $exe"
+          set +e
+          start=$SECONDS
+          if [ "${{ runner.os }}" = Linux ]; then xvfb-run -a "$exe" > "$RUNNER_TEMP/app.out" 2>&1; else "$exe" > "$RUNNER_TEMP/app.out" 2>&1; fi
+          code=$?
+          echo "APP exit=$code in $((SECONDS-start)) s"
+          log="$RUNNER_TEMP/live/semantic_live.log"
+          if [ -f "$log" ]; then sed 's/[^ -~]/?/g' "$log"; else echo "no semantic_live.log"; tail -40 "$RUNNER_TEMP/app.out" | sed 's/[^ -~]/?/g'; fi
+          grep -q "failures: 0" "$log" 2>/dev/null && [ $code = 0 ]

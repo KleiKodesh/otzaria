@@ -4,10 +4,13 @@
 // the user's flow: semantic search tabs, hybrid and semantic only, a second
 // page, and a library line found by its own text. Asserts the results; logs
 // counts only (no Hebrew).
-// Run: flutter drive --release -d <windows|linux|macos>
-//   --driver=test_driver/integration_test.dart
-//   --target=integration_test/semantic_engine_live_test.dart
+// Flutter Driver does not run release builds, so CI builds the app in
+// release with this file as its entry point (flutter build <os> --release
+// --target ... --dart-define=LIVE_OUT=<dir>) and runs the built executable:
+// the test runs inside it, writes LIVE_OUT/semantic_live.log and ends the
+// process with 0 (all passed) or 1. Locally: flutter test <this file> -d <os>.
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -32,9 +35,13 @@ import 'package:otzaria/tabs/models/semantic_search_tab.dart';
 // queries as code points (no Hebrew in the log)
 const _queries = ['הלכות שבת', 'כיבוד אב ואם', 'תשובה ביום הכיפורים'];
 
+const _out = String.fromEnvironment('LIVE_OUT');
+IOSink? _file;
+
 void _log(String s) {
   // ignore: avoid_print
   print('[SEMANTIC-LIVE] $s');
+  _file?.writeln('${DateTime.now().toIso8601String()} $s');
 }
 
 Future<void> _waitFor(bool Function() ready, String what, Duration timeout, {String Function()? state}) async {
@@ -65,12 +72,20 @@ void main() {
   testWidgets('semantic search on the engine layer, live', (tester) async {
     final savedOnError = FlutterError.onError;
     final failures = <String>[];
+    if (_out.isNotEmpty) {
+      // a release run must end: an error that escapes the test would hang it
+      Timer(const Duration(minutes: 270), () => exit(2));
+    }
     void check(bool ok, String what) {
       _log('${ok ? 'PASS' : 'FAIL'} $what');
       if (!ok) failures.add(what);
     }
 
     try {
+      if (_out.isNotEmpty) {
+        Directory(_out).createSync(recursive: true);
+        _file = File('$_out/semantic_live.log').openWrite();
+      }
       app.main(const []);
       await _waitFor(
         () => find.byType(App).evaluate().isNotEmpty && StartupTimeline.instance.toJson()['revealMs'] != null,
@@ -171,12 +186,21 @@ void main() {
       } else {
         check(false, 'a sample line for the self search');
       }
+    } catch (e, st) {
+      failures.add('error: $e');
+      _log('ERROR $e\n$st');
     } finally {
       FlutterError.onError = savedOnError;
     }
     _log('failures: ${failures.length}');
     for (final f in failures) {
       _log('  $f');
+    }
+    if (_out.isNotEmpty) {
+      // the release build runs this file as the app: end the process with the result
+      await _file?.flush();
+      await _file?.close();
+      exit(failures.isEmpty ? 0 : 1);
     }
     expect(failures, isEmpty);
   }, timeout: Timeout.none);

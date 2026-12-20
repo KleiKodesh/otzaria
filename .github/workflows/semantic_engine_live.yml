@@ -325,6 +325,22 @@ jobs:
           echo "BUILD exit=$code in $((SECONDS-start)) s"
           exit $code
 
+      # the app's GitHub API calls time out (15 s) in the Linux container
+      # only: the resolver, address families and times the container gets
+      # (again after the app, the last step)
+      - name: Network to GitHub (Linux container)
+        if: steps.on.outputs.run == 'true' && runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          cat /etc/resolv.conf || true
+          time getent ahosts api.github.com || true
+          for fam in -4 -6; do
+            curl $fam -sS -o /dev/null --max-time 30 \
+              -w "api.github.com $fam: %{http_code} ip %{remote_ip} dns %{time_namelookup}s connect %{time_connect}s tls %{time_appconnect}s first byte %{time_starttransfer}s total %{time_total}s %{size_download} bytes %{errormsg}\n" \
+              -H 'User-Agent: otzaria' -H "Authorization: Bearer $GH_TOKEN" \
+              'https://api.github.com/repos/Otzaria/SeforimLibrary/releases?per_page=100&page=1' || echo "api.github.com $fam: curl exit $?"
+          done
+
       - name: Run the release app (live semantic search)
         if: steps.on.outputs.run == 'true'
         timeout-minutes: 280
@@ -348,3 +364,16 @@ jobs:
           if [ -f "$log" ]; then sed 's/[^ -~]/?/g' "$log"; else echo "no semantic_live.log"; fi
           echo "--- app output (tail)"; grep -v "SEMANTIC-LIVE" "$RUNNER_TEMP/app.out" | tail -40 | sed 's/[^ -~]/?/g'
           grep -q "failures: 0" "$log" 2>/dev/null && [ $code = 0 ]
+
+      - name: Network to GitHub after the app (Linux container)
+        if: always() && steps.on.outputs.run == 'true' && runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          cat /etc/resolv.conf || true
+          time getent ahosts api.github.com || true
+          for fam in -4 -6; do
+            curl $fam -sS -o /dev/null --max-time 30 \
+              -w "api.github.com $fam: %{http_code} ip %{remote_ip} dns %{time_namelookup}s connect %{time_connect}s tls %{time_appconnect}s first byte %{time_starttransfer}s total %{time_total}s %{size_download} bytes %{errormsg}\n" \
+              -H 'User-Agent: otzaria' -H "Authorization: Bearer $GH_TOKEN" \
+              'https://api.github.com/repos/Otzaria/SeforimLibrary/releases?per_page=100&page=1' || echo "api.github.com $fam: curl exit $?"
+          done

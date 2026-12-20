@@ -415,7 +415,9 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
           SemanticHighlightTarget(
             filePath: 'id:${e.hit.bookId}',
             id: BigInt.from(e.hit.lineId),
-            window: e.hit.matchedWindow,
+            // Otzaria's matched window (255 = found through a neighbour);
+            // the engine's value carries a flag bit the window calls refuse
+            window: os.otzariaMatchedWindow(e.hit.matchedWindow),
           ),
       ]),
       _chunkingIdentity,
@@ -464,7 +466,7 @@ class SeforimSemanticBackend implements SemanticEngineBackend {
           source: SemanticResultSource.values.byName(h.source),
           needsHydration: false,
           textStatus: status,
-          matchedWindow: h.matchedWindow,
+          matchedWindow: os.otzariaMatchedWindow(h.matchedWindow),
         ),
       );
     }

@@ -404,8 +404,9 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
     var total = 0;
     await for (final u in _stream(r, chunkSize: 200)) {
       results.addAll(u.results);
-      if (u.totalCount != null && u is! SearchCountProgress)
+      if (u.totalCount != null && u is! SearchCountProgress) {
         total = u.totalCount!;
+      }
     }
     return SearchPageResult(
       totalCount: total,

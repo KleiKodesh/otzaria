@@ -3,7 +3,6 @@
 // fake port: the mappings, the failures, the snippet painting and the calls
 // that stay on the port. The search session itself is the engine's Otzaria
 // layer (tested in the engine; live in semantic_engine_live.yml).
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';

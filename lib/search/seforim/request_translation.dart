@@ -59,8 +59,9 @@ WordSpec otzariaWord(
 /// is rejected by library search: [LineRegexInLibrarySearch].
 SearchOptions userRegexOptions(String query, {int contextWords = 8}) {
   final q = query.trim();
-  if (parseUserRegex(q).kind == UserRegexKind.crossSpace)
+  if (parseUserRegex(q).kind == UserRegexKind.crossSpace) {
     throw LineRegexInLibrarySearch(q);
+  }
   final parts = q
       .substring(1, q.length - 1)
       .split(RegExp(r'\s+'))
@@ -131,8 +132,9 @@ String _decodeEntity(Match m) {
   final cp = m[1] != null
       ? int.tryParse(m[1]!, radix: 16)
       : int.tryParse(m[2]!);
-  if (cp == null || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+  if (cp == null || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
     return m[0]!;
+  }
   return String.fromCharCode(cp);
 }
 
@@ -185,8 +187,9 @@ List<(String, int?)> splitQueryWordsWithPhrases(String query) {
         start = null;
       }
     }
-    if (!(c >= 0x0591 && c <= 0x05BD || c >= 0x05BF && c <= 0x05C7))
+    if (!(c >= 0x0591 && c <= 0x05BD || c >= 0x05BF && c <= 0x05C7)) {
       previous = c;
+    }
   }
   final words = <(String, int?)>[];
   for (final m in RegExp(r'\S+').allMatches(q)) {
@@ -332,15 +335,17 @@ class OtzariaSearch {
     if (mode != SearchMode.advanced) return const [];
     // Otzaria: no acronym alternatives in vocalized (nikud/te'amim) search
     if (globalOptions[OtzariaOption.nikud] == true ||
-        globalOptions[OtzariaOption.teamim] == true)
+        globalOptions[OtzariaOption.teamim] == true) {
       return const [];
+    }
     var enabled = false;
     for (var i = 0; i < words.length; i++) {
       final o = optionsOf(i);
       // a word's own nikud/te'amim option makes the build vocalized too
       // (Otzaria: voc.or(options_vocalized_flags(search_options)))
-      if (o.contains(OtzariaOption.nikud) || o.contains(OtzariaOption.teamim))
+      if (o.contains(OtzariaOption.nikud) || o.contains(OtzariaOption.teamim)) {
         return const [];
+      }
       if (o.contains(OtzariaOption.acronyms)) enabled = true;
     }
     if (!enabled) return const [];
@@ -677,8 +682,9 @@ class OtzariaSearch {
     }
     // the negative query's default: Otzaria's distance and any order (its
     // negative custom spacing defaults to none)
-    if (mode == SearchMode.advanced)
+    if (mode == SearchMode.advanced) {
       s.proximityBase = (distance: distance, anyOrder: anyOrder);
+    }
     return s;
   }
 }

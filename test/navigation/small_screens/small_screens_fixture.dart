@@ -2,6 +2,7 @@
 // העיקריים, בכל גודל חלון. משותף לבדיקת הגלישה (small_screens_overflow_test)
 // ולסצנות של התמונות.
 import 'dart:io';
+import 'package:otzaria/library/models/library_navigation_history.dart';
 import 'package:otzaria/search/models/search_engine_types.dart';
 
 import 'package:flutter/material.dart';
@@ -140,6 +141,9 @@ class _TabsBloc extends _Cubit<TabsState> implements TabsBloc {
 
 class _LibraryBloc extends _Cubit<LibraryState> implements LibraryBloc {
   _LibraryBloc(super.initialState);
+
+  @override
+  final navigationHistory = LibraryNavigationHistory();
   @override
   void add(LibraryEvent event) {}
   @override

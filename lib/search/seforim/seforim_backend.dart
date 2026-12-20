@@ -120,8 +120,8 @@ class BookCatalog {
       ),
       ...BookFacetMetadataCache.instance.extraFacetsForBook(
         book,
-        // ignore: invalid_use_of_visible_for_testing_member
         isFoundational:
+            // ignore: invalid_use_of_visible_for_testing_member
             IndexingRepository.foundationalTierForBook(book) != null,
       ),
     ],
@@ -194,10 +194,11 @@ class BookCatalog {
 
     for (final e in byId.entries) {
       if (skip.contains(e.key)) continue;
-      if (matches(e.value.facets))
+      if (matches(e.value.facets)) {
         ids
           ..add(e.key)
           ..add(noteIdBase + e.key);
+      }
     }
     // user documents: the same facets as the old engine indexed with them
     for (final e in byUserBookId.entries) {
@@ -496,8 +497,9 @@ class SeforimBackend {
   Future<(SeforimLibrary, BookCatalog)> _open() async {
     final epoch = _openEpoch;
     void check() {
-      if (epoch != _openEpoch)
+      if (epoch != _openEpoch) {
         throw StateError('seforim: closed while opening');
+      }
     }
 
     try {

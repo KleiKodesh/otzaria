@@ -77,7 +77,7 @@ String _startup() {
 }
 
 /// Until GitHub's rate limit resets: the reset time in the failure message
-/// ("reset: <DateTime>", local or UTC) plus a minute, at most an hour; 15 minutes when
+/// (`reset: <DateTime>`, local or UTC) plus a minute, at most an hour; 15 minutes when
 /// the message gives none.
 Duration _rateLimitWait(String message) {
   final m = RegExp(r'reset: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?Z?)').firstMatch(message);

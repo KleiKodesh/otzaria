@@ -27,6 +27,7 @@ import 'package:otzaria/search/seforim/seforim_backend.dart';
 import 'package:otzaria/search_feedback/search_feedback_service.dart';
 import 'package:otzaria/semantic_search/bloc/semantic_results_event.dart';
 import 'package:otzaria/semantic_search/bloc/semantic_results_state.dart';
+import 'package:otzaria/semantic_search/models/semantic_failure.dart';
 import 'package:otzaria/semantic_search/models/semantic_result_item.dart';
 import 'package:otzaria/semantic_search/repository/semantic_search_repository.dart';
 import 'package:otzaria/tabs/bloc/tabs_bloc.dart';
@@ -74,6 +75,18 @@ String _startup() {
       'frames=$_frames scheduled=${s.hasScheduledFrame} schedulerPhase=${s.schedulerPhase.name}';
 }
 
+/// Until GitHub's rate limit resets: the reset time in the failure message
+/// ("reset: <DateTime>", local or UTC) plus a minute, at most an hour; 15 minutes when
+/// the message gives none.
+Duration _rateLimitWait(String message) {
+  final m = RegExp(r'reset: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?Z?)').firstMatch(message);
+  final reset = m == null ? null : DateTime.tryParse(m.group(1)!);
+  if (reset == null) return const Duration(minutes: 15);
+  final wait = reset.difference(DateTime.now()) + const Duration(minutes: 1);
+  if (wait.isNegative) return const Duration(minutes: 1);
+  return wait > const Duration(hours: 1) ? const Duration(hours: 1) : wait;
+}
+
 String _plain(String html) => html
     .replaceAll(RegExp(r'<[^>]*>'), '')
     .replaceAll('&quot;', '"')
@@ -95,9 +108,24 @@ void main() {
   testWidgets('semantic search on the engine layer, live', (tester) async {
     final savedOnError = FlutterError.onError;
     final failures = <String>[];
+    final testClock = Stopwatch()..start();
+    const hardExit = Duration(minutes: 270);
+    // kept for the searches after the download
+    const searchReserve = Duration(minutes: 40);
     if (_out.isNotEmpty) {
-      // a release run must end: an error that escapes the test would hang it
-      Timer(const Duration(minutes: 270), () => exit(2));
+      // a release run must end: an error that escapes the test would hang it;
+      // the log still ends with the summary the workflow reads
+      Timer(hardExit, () async {
+        try {
+          _log('failures: 1');
+          _log('  error: hard exit after ${hardExit.inMinutes} min');
+          await _file?.flush().timeout(const Duration(seconds: 10));
+        } catch (_) {
+          // the exit below matters more than the log line
+        } finally {
+          exit(2);
+        }
+      });
     }
     void check(bool ok, String what) {
       _log('${ok ? 'PASS' : 'FAIL'} $what');
@@ -134,13 +162,31 @@ void main() {
       if (repo.availability.phase.name != 'ready') {
         await SearchFeedbackService.instance.grant();
         final dl = Stopwatch()..start();
-        var finished = false;
-        unawaited(repo.enableAndDownload().whenComplete(() => finished = true));
-        await _waitFor(() => finished, 'semantic download', const Duration(minutes: 90), state: () {
-          final a = repo.availability;
-          return 'phase=${a.phase.name} progress=${a.progress} failure=${a.failure}';
-        });
-        await repo.pendingJob;
+        // GitHub's unauthenticated API limit is per address, and hosted
+        // runners share addresses: a rate-limited download is tried again
+        // after the reset GitHub gave, as a user would (at most 3 tries)
+        for (var attempt = 1; ; attempt++) {
+          var finished = false;
+          unawaited(repo.enableAndDownload().whenComplete(() => finished = true));
+          // each try gets at most 90 minutes and leaves the searches their time
+          final left = hardExit - testClock.elapsed - searchReserve;
+          final budget = left < const Duration(minutes: 90) ? left : const Duration(minutes: 90);
+          await _waitFor(() => finished, 'semantic download', budget.isNegative ? Duration.zero : budget, state: () {
+            final a = repo.availability;
+            return 'phase=${a.phase.name} progress=${a.progress} failure=${a.failure}';
+          });
+          await repo.pendingJob;
+          final failure = repo.availability.failure;
+          if (failure?.kind != SemanticFailureKind.rateLimited || attempt == 3) break;
+          final wait = _rateLimitWait(failure!.message);
+          // the wait, a download and the searches must end before the hard exit
+          if (hardExit - testClock.elapsed - searchReserve - wait < const Duration(minutes: 20)) {
+            _log('semantic download rate-limited (try $attempt); no time left to wait ${wait.inMinutes} min');
+            break;
+          }
+          _log('semantic download rate-limited (try $attempt); trying again in ${wait.inMinutes} min');
+          await Future<void>.delayed(wait);
+        }
         _log('semantic data in ${dl.elapsed.inSeconds} s');
       }
       final a = repo.availability;

@@ -424,6 +424,8 @@ class SemanticResultsBloc
       }
       return null;
     } on SemanticFailure catch (error) {
+      // several kinds share one message on screen: the kind and detail here
+      debugPrint('[SemanticResults] fetch at $offset: $error');
       failure = SemanticSearchMessages.failure(error.kind);
     } catch (error, stackTrace) {
       debugPrint('[SemanticResults] fetch: $error\n$stackTrace');

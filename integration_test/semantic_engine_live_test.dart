@@ -30,6 +30,7 @@ import 'package:otzaria/semantic_search/bloc/semantic_results_event.dart';
 import 'package:otzaria/semantic_search/bloc/semantic_results_state.dart';
 import 'package:otzaria/semantic_search/models/semantic_failure.dart';
 import 'package:otzaria/semantic_search/models/semantic_result_item.dart';
+import 'package:otzaria/semantic_search/repository/semantic_results_source.dart';
 import 'package:otzaria/semantic_search/repository/semantic_search_repository.dart';
 import 'package:otzaria/tabs/bloc/tabs_bloc.dart';
 import 'package:otzaria/tabs/bloc/tabs_event.dart';
@@ -108,6 +109,8 @@ void main() {
 
   testWidgets('semantic search on the engine layer, live', (tester) async {
     final savedOnError = FlutterError.onError;
+    // the app's own debugPrint (main silences it in a release build)
+    DebugPrintCallback? appDebugPrint;
     final failures = <String>[];
     final testClock = Stopwatch()..start();
     const hardExit = Duration(minutes: 270);
@@ -140,6 +143,14 @@ void main() {
       }
       SchedulerBinding.instance.addPersistentFrameCallback((_) => _frames++);
       app.main(const []);
+      // the semantic results' own error lines (an error the bloc shows only
+      // as a message) go to the log the workflow prints; set after main's
+      // synchronous start, which silences debugPrint in a release build
+      final appPrint = appDebugPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null && message.contains('[SemanticResults]')) _log(message);
+        appPrint(message, wrapWidth: wrapWidth);
+      };
       await _waitFor(
         () => find.byType(App).evaluate().isNotEmpty,
         'app widget',
@@ -165,7 +176,8 @@ void main() {
         final dl = Stopwatch()..start();
         // GitHub's unauthenticated API limit is per address, and hosted
         // runners share addresses: a rate-limited download is tried again
-        // after the reset GitHub gave, as a user would (at most 3 tries)
+        // after the reset GitHub gave, a network failure after a minute, as a
+        // user would (at most 3 tries)
         for (var attempt = 1; ; attempt++) {
           var finished = false;
           unawaited(repo.enableAndDownload().whenComplete(() => finished = true));
@@ -178,14 +190,16 @@ void main() {
           });
           await repo.pendingJob;
           final failure = repo.availability.failure;
-          if (failure?.kind != SemanticFailureKind.rateLimited || attempt == 3) break;
-          final wait = _rateLimitWait(failure!.message);
+          final kind = failure?.kind;
+          if ((kind != SemanticFailureKind.rateLimited && kind != SemanticFailureKind.network) || attempt == 3) break;
+          // a network failure (a timed-out request) is tried again after a minute
+          final wait = kind == SemanticFailureKind.network ? const Duration(minutes: 1) : _rateLimitWait(failure!.message);
           // the wait, a download and the searches must end before the hard exit
           if (hardExit - testClock.elapsed - searchReserve - wait < const Duration(minutes: 20)) {
-            _log('semantic download rate-limited (try $attempt); no time left to wait ${wait.inMinutes} min');
+            _log('semantic download failed (${kind!.name}, try $attempt); no time left to wait ${wait.inMinutes} min');
             break;
           }
-          _log('semantic download rate-limited (try $attempt); trying again in ${wait.inMinutes} min');
+          _log('semantic download failed (${kind!.name}, try $attempt): ${failure!.message}; trying again in ${wait.inMinutes} min');
           await Future<void>.delayed(wait);
         }
         _log('semantic data in ${dl.elapsed.inSeconds} s');
@@ -199,6 +213,8 @@ void main() {
       final nav = context.read<NavigationBloc>();
       nav.add(NavigateToScreen(Screen.reading));
 
+      // the failure probe runs once in the whole test (its time fits the reserve)
+      var probed = false;
       Future<SemanticResultsState> run(String label, SemanticQueryOptions options) async {
         final tab = SemanticSearchTab(options: options, runOnFirstShow: true);
         final sw = Stopwatch()..start();
@@ -250,6 +266,27 @@ void main() {
           // change mode on its first Load More: a refresh is a failure
           check(s.message != SemanticSearchMessages.resultsRefreshed, '$label: page 2 without a refresh');
           check(s.message == null, '$label: page 2 without a failure');
+          if (s.message != null && s.message != SemanticSearchMessages.resultsRefreshed && !probed) {
+            probed = true;
+            // a second look beside the bloc's own error line (logged through
+            // debugPrint): the same request again (page 1, then page 2 as the
+            // bloc asked) on a fresh source; once per test, 2 min a page
+            final probe = EngineSemanticResultsSource(repo);
+            final limit = tab.resultsBloc.pageSize;
+            try {
+              for (final offset in [0, first]) {
+                final page = await probe
+                    .fetch(options, offset: offset, limit: limit)
+                    .timeout(const Duration(minutes: 2));
+                _log('$label probe offset $offset: items=${page?.items.length} more=${page?.hasMore} '
+                    'restarted=${page?.sessionRestarted} mode=${page?.executedMode}');
+              }
+            } catch (e, st) {
+              _log('$label probe threw: $e\n$st');
+            } finally {
+              probe.cancel();
+            }
+          }
           final ids = s.items.map((i) => i.id).toSet();
           check(ids.length == s.items.length, '$label: page 2 repeats no result');
           if (s.items.length == first && !s.morePages && s.message == null) {
@@ -300,6 +337,7 @@ void main() {
       _log('ERROR $e\n$st');
     } finally {
       FlutterError.onError = savedOnError;
+      if (appDebugPrint != null) debugPrint = appDebugPrint;
     }
     _log('failures: ${failures.length}');
     for (final f in failures) {

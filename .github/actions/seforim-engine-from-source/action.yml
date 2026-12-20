@@ -122,6 +122,15 @@ runs:
           # the job's own build settings (CARGO_BUILD_JOBS, ...; no
           # credentials, no target paths) as well, as they are now
           exports=$(env | perl -ne 'print "$1\n" if /^(CARGO_BUILD_JOBS|CARGO_NET_(?:RETRY|GIT_FETCH_WITH_CLI|OFFLINE)|CARGO_INCREMENTAL|CARGO_PROFILE_[A-Z0-9_]+|CARGO_TERM_[A-Z0-9_]+|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS)=/' || true)
+          # macOS: Xcode's build sets SDKROOT, which the hook drops; the C
+          # code cargo builds (zstd-sys) then finds no system headers. The
+          # macOS SDK as the default, for host code too in iOS builds (cc-rs
+          # ignores an SDKROOT of another platform and passes the iOS SDK)
+          sdkroot=''
+          if [ "$(uname)" = Darwin ]; then
+            sdkroot=$(xcrun --sdk macosx --show-sdk-path)
+            [ -d "$sdkroot" ] || { echo "::error::no macOS SDK ($sdkroot)"; exit 1; }
+          fi
           for tool in cargo rustc rustup; do
             {
               echo '#!/bin/bash'
@@ -129,13 +138,14 @@ runs:
               # (no such variables) gets these
               printf 'export RUSTUP_HOME="${RUSTUP_HOME-%s}" CARGO_HOME="${CARGO_HOME-%s}" RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN-%s}" RUSTUP_AUTO_INSTALL="${RUSTUP_AUTO_INSTALL-0}"\n' "$rustup_home" "$cargo_home" "$toolchain"
               for v in $exports; do printf '[ -n "${%s+x}" ] || export %s=%q\n' "$v" "$v" "${!v}"; done
+              [ -z "$sdkroot" ] || printf '[ -n "${SDKROOT+x}" ] || export SDKROOT=%q\n' "$sdkroot"
               # settings later steps of this action add (Android linkers)
               printf '[ ! -f %q ] || . %q\n' "$wrap/env" "$wrap/env"
               printf 'exec %q "$@"\n' "$proxies/$tool"
             } > "$wrap/$tool"
             chmod +x "$wrap/$tool"
           done
-          echo "wrappers in $wrap carry: RUSTUP_HOME CARGO_HOME RUSTUP_TOOLCHAIN RUSTUP_AUTO_INSTALL" $exports
+          echo "wrappers in $wrap carry: RUSTUP_HOME CARGO_HOME RUSTUP_TOOLCHAIN RUSTUP_AUTO_INSTALL" $exports ${sdkroot:+SDKROOT=$sdkroot}
           export PATH="$wrap:$PATH"
           echo "$wrap" >> "$GITHUB_PATH"
         fi

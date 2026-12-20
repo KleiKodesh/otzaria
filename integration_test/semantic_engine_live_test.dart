@@ -87,11 +87,15 @@ void main() {
         _file = File('$_out/semantic_live.log').openWrite();
       }
       app.main(const []);
+      // the App widget is enough (the reveal mark is logged, not required: a
+      // release build under a virtual display may never record it)
       await _waitFor(
-        () => find.byType(App).evaluate().isNotEmpty && StartupTimeline.instance.toJson()['revealMs'] != null,
-        'app window',
+        () => find.byType(App).evaluate().isNotEmpty,
+        'app widget',
         const Duration(minutes: 30),
+        state: () => 'reveal=${StartupTimeline.instance.toJson()['revealMs']}',
       );
+      _log('app widget up; reveal=${StartupTimeline.instance.toJson()['revealMs']}');
       final open = Stopwatch()..start();
       var opened = false;
       Object? openError;

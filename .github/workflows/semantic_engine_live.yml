@@ -150,7 +150,9 @@ jobs:
 
       - name: macOS tools
         if: steps.on.outputs.run == 'true' && runner.os == 'macOS'
-        run: brew list zstd >/dev/null 2>&1 || brew install zstd
+        run: |
+          brew list zstd >/dev/null 2>&1 || brew install zstd
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
 
       - name: Build the engine library (cargo, release)
         if: steps.on.outputs.run == 'true'
@@ -172,7 +174,11 @@ jobs:
           lib = pathlib.Path(sys.argv[1]).resolve().as_posix()
           old = "    seforim_search:\n      source: prebuilt\n"
           assert old in text, 'hook user-define not found'
-          root.write_text(text.replace(old, f"    seforim_search:\n      source: file\n      path: {lib}\n"), encoding='utf-8')
+          # macOS release builds are universal (arm64 + x86_64): one library file
+          # cannot serve both, so the hook builds each with cargo from the checkout
+          new = ("    seforim_search:\n      source: cargo\n" if sys.platform == 'darwin'
+                 else f"    seforim_search:\n      source: file\n      path: {lib}\n")
+          root.write_text(text.replace(old, new), encoding='utf-8')
           lines = text.splitlines()
           start = lines.index('dependency_overrides:')
           block = [lines[start]]
@@ -229,10 +235,12 @@ jobs:
             macOS) root="$HOME/Library/Application Support/otzaria" ;;
             *) root="$HOME/.local/share/otzaria" ;;
           esac
-          mkdir -p "$root/books" "$RUNNER_TEMP/db"
-          bash tool/release/download_library_db.sh "$RUNNER_TEMP/db/seforim.db.zst"
-          zstd -d -f --long=31 --memory=2048MB "$RUNNER_TEMP/db/seforim.db.zst" -o "$root/books/seforim.db"
-          rm -f "$RUNNER_TEMP/db/seforim.db.zst"
+          # forward slashes: Git Bash's sha256sum escapes a path with backslashes
+          tmp=$(cygpath -m "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
+          mkdir -p "$root/books" "$tmp/db"
+          bash tool/release/download_library_db.sh "$tmp/db/seforim.db.zst"
+          zstd -d -f --long=31 --memory=2048MB "$tmp/db/seforim.db.zst" -o "$root/books/seforim.db"
+          rm -f "$tmp/db/seforim.db.zst"
           ls -l "$root/books"
           echo "library download: $((SECONDS-start)) s"
           df -h . | tail -1
@@ -288,5 +296,6 @@ jobs:
           code=$?
           echo "APP exit=$code in $((SECONDS-start)) s"
           log="$RUNNER_TEMP/live/semantic_live.log"
-          if [ -f "$log" ]; then sed 's/[^ -~]/?/g' "$log"; else echo "no semantic_live.log"; tail -40 "$RUNNER_TEMP/app.out" | sed 's/[^ -~]/?/g'; fi
+          if [ -f "$log" ]; then sed 's/[^ -~]/?/g' "$log"; else echo "no semantic_live.log"; fi
+          echo "--- app output (tail)"; grep -v "SEMANTIC-LIVE" "$RUNNER_TEMP/app.out" | tail -40 | sed 's/[^ -~]/?/g'
           grep -q "failures: 0" "$log" 2>/dev/null && [ $code = 0 ]

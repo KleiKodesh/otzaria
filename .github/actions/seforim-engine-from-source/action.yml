@@ -1,0 +1,113 @@
+name: seforim_search engine from source
+description: >
+  The search engine library (seforim_search_native) is built with cargo from
+  the engine commit pinned in pubspec.lock, inside the build hook: the
+  engine's GitHub release for the package version (prebuilt) does not exist,
+  so a release build must not depend on it. Run after `flutter pub get`: it
+  checks that pub's checkout of seforim_search is the pinned commit, fetches
+  the engine's submodules there (pub does not), and sets the hook's
+  user-define to `source: cargo`. The hook then runs cargo once per target
+  architecture (a universal macOS build: arm64 and x86_64; Android: one per
+  ABI). The hook keeps only the CARGO_* / RUSTUP_* / PATH / HOME variables,
+  so Android gets the NDK compilers by name on PATH.
+
+inputs:
+  rust-targets:
+    description: Extra Rust targets to install (comma-separated), for cross builds.
+    default: ''
+  android:
+    description: "'true': the NDK's clang and llvm-ar for the API level, on PATH under the names cargo and the cc crate look for."
+    default: 'false'
+  android-api:
+    description: The Android API level the NDK compilers are for (as the engine's own release, cargo ndk --platform 24).
+    default: '24'
+  rust-host:
+    description: "The host triple rustc must report (empty = not checked). The hook passes --target only for a triple other than the Dart VM's own architecture, so a rustc of another host would build the wrong architecture."
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ inputs.rust-targets }}
+
+    - name: Engine sources at the pinned commit
+      shell: bash
+      env:
+        RUST_HOST: ${{ inputs.rust-host }}
+      run: |
+        set -euo pipefail
+        # Windows checkouts may have CRLF lines: perl matches either ending
+        pinned=$(perl -ne 'if (/^  seforim_search:/) { $f = 1 } if ($f && /resolved-ref:\s*"?([0-9a-f]{40})/) { print $1; exit }' pubspec.lock)
+        [ -n "$pinned" ] || { echo "::error::no resolved-ref for seforim_search in pubspec.lock"; exit 1; }
+        uri=$(perl -0ne 'print $1 if /"name":\s*"seforim_search",\s*"rootUri":\s*"([^"]+)"/' .dart_tool/package_config.json)
+        case "$uri" in
+          file:///[A-Za-z]:*) root="${uri#file:///}" ;;
+          file://*) root="${uri#file://}" ;;
+          *) echo "::error::seforim_search is not a pub git checkout: '$uri'"; exit 1 ;;
+        esac
+        repo=$(git -C "$root" rev-parse --show-toplevel)
+        head=$(git -C "$repo" rev-parse HEAD)
+        echo "seforim_search: $repo at $head (pinned $pinned)"
+        [ "$head" = "$pinned" ] || { echo "::error::pub's seforim_search checkout is $head, pubspec.lock pins $pinned"; exit 1; }
+        git -C "$repo" -c core.longpaths=true submodule update --init --recursive --depth 1
+        git -C "$repo" submodule status --recursive
+        test -f "$repo/engine-ffi/Cargo.toml"
+        # pubspec.yaml: hooks.user_defines.seforim_search.source prebuilt -> cargo
+        n=$(perl -ne '$n++ if /^      source: prebuilt\r?$/; END { print $n + 0 }' pubspec.yaml)
+        [ "$n" = 1 ] || { echo "::error::expected one 'source: prebuilt' hook user-define in pubspec.yaml, found $n"; exit 1; }
+        perl -pi -e 's/^(      source: )prebuilt(\r?)$/${1}cargo$2/' pubspec.yaml
+        grep -n -B2 '^      source: cargo' pubspec.yaml
+        # cargo's build tree outside the pub cache (which flutter-action may
+        # save) and on a short path (Windows); the hook reads it too
+        echo "CARGO_TARGET_DIR=$RUNNER_TEMP/seforim-target" >> "$GITHUB_ENV"
+        if [ -n "$RUST_HOST" ]; then
+          host=$(rustc -vV | perl -ne 'print $1 if /^host:\s*(\S+)/')
+          if [ "$host" != "$RUST_HOST" ]; then
+            echo "rustc host $host: installing the stable toolchain for $RUST_HOST"
+            rustup toolchain install "stable-$RUST_HOST" --profile minimal --force-non-host
+            rustup default "stable-$RUST_HOST"
+            host=$(rustc -vV | perl -ne 'print $1 if /^host:\s*(\S+)/')
+          fi
+          echo "rustc host: $host"
+          [ "$host" = "$RUST_HOST" ] || { echo "::error::rustc host is $host, this build needs $RUST_HOST"; exit 1; }
+        fi
+
+    - name: NDK compilers for the hook's cargo (Android)
+      if: inputs.android == 'true'
+      shell: bash
+      env:
+        API: ${{ inputs.android-api }}
+      run: |
+        set -euo pipefail
+        ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+        [ -d "$ndk" ] || { echo "::error::no Android NDK (ANDROID_NDK_LATEST_HOME / ANDROID_NDK_HOME)"; exit 1; }
+        bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        test -x "$bin/aarch64-linux-android$API-clang"
+        shim="$RUNNER_TEMP/ndk-shims"
+        mkdir -p "$shim"
+        # "<triple>-clang" / "<triple>-ar": the names the cc crate tries first
+        # (armv7 as arm-); only these are put on PATH, not the NDK's bin folder
+        # (its clang of every API level, and host-looking clang / ld)
+        for pair in aarch64-linux-android:aarch64-linux-android x86_64-linux-android:x86_64-linux-android \
+                    i686-linux-android:i686-linux-android arm-linux-androideabi:armv7a-linux-androideabi \
+                    armv7-linux-androideabi:armv7a-linux-androideabi; do
+          name=${pair%%:*}; ndkname=${pair##*:}
+          # wrappers, not links: the NDK's <triple><API>-clang scripts find
+          # clang beside their own path ($0)
+          for cc in clang clang++; do
+            printf '#!/bin/sh\nexec "%s" "$@"\n' "$bin/$ndkname$API-$cc" > "$shim/$name-$cc"
+            chmod +x "$shim/$name-$cc"
+          done
+          ln -sf "$bin/llvm-ar" "$shim/$name-ar"
+        done
+        echo "$shim" >> "$GITHUB_PATH"
+        {
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$shim/aarch64-linux-android-clang"
+          echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$shim/x86_64-linux-android-clang"
+          echo "CARGO_TARGET_I686_LINUX_ANDROID_LINKER=$shim/i686-linux-android-clang"
+          echo "CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER=$shim/armv7-linux-androideabi-clang"
+        } >> "$GITHUB_ENV"
+        ls -l "$shim"

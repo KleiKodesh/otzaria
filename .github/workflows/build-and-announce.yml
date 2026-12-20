@@ -45,6 +45,10 @@ on:
         description: "מספר תיקון חירום לגרסה שהוזנה (0–99)"
         type: string
         default: "0"
+      match_upstream_version:
+        description: "Fork without new_version: take Otzaria's latest release version (pushes a version commit when it differs). Off = build this commit as is, push nothing"
+        type: boolean
+        default: true
 
   # טריגר לפרסום בלבד. published נשלח גם על prerelease —
   # הוספת prereleased לרשימה גורמת להרצה כפולה (שני פוסטים בפורום)
@@ -80,7 +84,7 @@ jobs:
       # version, so its builds always match the official one.
       - name: Match Otzaria's release version
         id: upstream_version
-        if: github.event_name == 'workflow_dispatch' && github.repository != 'Otzaria/otzaria' && inputs.new_version == ''
+        if: github.event_name == 'workflow_dispatch' && github.repository != 'Otzaria/otzaria' && inputs.new_version == '' && inputs.match_upstream_version
         env:
           GH_TOKEN: ${{ github.token }}
           REF_SHA: ${{ github.sha }}
@@ -473,6 +477,15 @@ jobs:
 
       - name: Fetch biographies data
         uses: ./.github/actions/fetch-biographies
+
+      - name: Flutter dependencies (for the search engine step)
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          flutter pub get --enforce-lockfile
+
+      - name: Search engine from source (pinned commit)
+        uses: ./.github/actions/seforim-engine-from-source
 
       - name: Prepare Flutter dependencies for Windows release
         shell: pwsh
@@ -936,6 +949,17 @@ jobs:
 
       - name: Fetch biographies data
         uses: ./.github/actions/fetch-biographies
+
+      - name: Flutter dependencies (for the search engine step)
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          flutter pub get --enforce-lockfile
+
+      - name: Search engine from source (pinned commit)
+        uses: ./.github/actions/seforim-engine-from-source
+        with:
+          rust-host: aarch64-pc-windows-msvc
 
       - name: Prepare Flutter dependencies for Windows release
         shell: pwsh
@@ -1495,6 +1519,15 @@ jobs:
       - name: Fetch biographies data
         uses: ./.github/actions/fetch-biographies
 
+      - name: Flutter dependencies (for the search engine step)
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          flutter pub get --enforce-lockfile
+
+      - name: Search engine from source (pinned commit)
+        uses: ./.github/actions/seforim-engine-from-source
+
       - name: Prepare Flutter dependencies for Linux release
         shell: bash
         run: |
@@ -1505,8 +1538,8 @@ jobs:
           dart run tool/generate_settings_l10n.dart
 
       # The container's glibc decides compatibility, so native code is compiled
-      # here instead of downloaded: the user define reaches the engine's build
-      # hook, cargokit_options.yaml the cargokit plugins (super_native_extensions).
+      # here instead of downloaded: the search engine by its build hook (above),
+      # cargokit_options.yaml the cargokit plugins (super_native_extensions).
       - name: Build the search engine inside the compatibility container
         shell: bash
         run: |
@@ -2234,6 +2267,18 @@ jobs:
       - name: Fetch biographies data
         uses: ./.github/actions/fetch-biographies
 
+      - name: Flutter dependencies (for the search engine step)
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          flutter pub get --enforce-lockfile
+
+      - name: Search engine from source (pinned commit)
+        uses: ./.github/actions/seforim-engine-from-source
+        with:
+          rust-targets: armv7-linux-androideabi,aarch64-linux-android,x86_64-linux-android
+          android: 'true'
+
       - name: Build Android APK
         env:
           ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/android/app/keystore/otzaria-keystore.jks
@@ -2445,6 +2490,17 @@ jobs:
 
       - name: Fetch biographies data
         uses: ./.github/actions/fetch-biographies
+
+      - name: Flutter dependencies (for the search engine step)
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          flutter pub get --enforce-lockfile
+
+      - name: Search engine from source (pinned commit)
+        uses: ./.github/actions/seforim-engine-from-source
+        with:
+          rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Prepare Flutter dependencies for macOS release
         run: |

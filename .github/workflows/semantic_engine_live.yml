@@ -123,10 +123,16 @@ jobs:
         if: steps.on.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@stable
 
+      # saved also when the leg fails after the engine build (see that
+      # step), so a red leg does not rebuild the engine from scratch;
+      # rust-cache follows CARGO_HOME, keys on rustc and prunes the tree
       - uses: Swatinem/rust-cache@v2
         if: steps.on.outputs.run == 'true'
         with:
           workspaces: engine
+          shared-key: semantic-live-${{ matrix.platform }}
+          # false until the engine build step completes and sets it true
+          cache-on-failure: false
 
       - name: Linux build dependencies
         if: steps.on.outputs.run == 'true' && runner.os == 'Linux'
@@ -159,6 +165,9 @@ jobs:
         working-directory: engine
         run: |
           set +e -o pipefail
+          # rust-cache saves a failed leg's tree only once this build is
+          # complete (its post step reads CACHE_ON_FAILURE, set true at the
+          # end): a leg that fails before leaves no half tree under the key
           start=$SECONDS
           cargo build --release --locked -p engine-ffi > "$RUNNER_TEMP/cargo.log" 2>&1
           code=$?
@@ -180,6 +189,8 @@ jobs:
             [ $code = 0 ] || exit $code
             lipo -info target/release/${{ matrix.lib }} target/x86_64-apple-darwin/release/${{ matrix.lib }} || exit 1
           fi
+          echo "CACHE_ON_FAILURE=true" >> "$GITHUB_ENV"
+
 
       - name: Point the app at the engine checkout and the cargo-built library
         if: steps.on.outputs.run == 'true'

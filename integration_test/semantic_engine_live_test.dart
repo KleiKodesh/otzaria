@@ -37,6 +37,11 @@ import 'package:otzaria/tabs/bloc/tabs_event.dart';
 import 'package:otzaria/tabs/models/semantic_search_tab.dart';
 
 // queries as code points (no Hebrew in the log)
+/// Ends the test after a failed search (fail fast).
+class _StopAtFailure implements Exception {
+  const _StopAtFailure();
+}
+
 const _queries = ['הלכות שבת', 'כיבוד אב ואם', 'תשובה ביום הכיפורים'];
 
 const _out = String.fromEnvironment('LIVE_OUT');
@@ -207,6 +212,7 @@ void main() {
       final a = repo.availability;
       _log('semantic availability: phase=${a.phase.name} failure=${a.failure}');
       check(a.phase.name == 'ready', 'semantic data ready');
+      if (failures.isNotEmpty) throw const _StopAtFailure();
 
       final context = tester.element(find.byType(App));
       final tabs = context.read<TabsBloc>();
@@ -222,7 +228,7 @@ void main() {
         await _waitFor(() {
           final s = tab.resultsBloc.state.status;
           return s != SemanticResultsStatus.initial && s != SemanticResultsStatus.loading;
-        }, 'search $label', const Duration(minutes: 20));
+        }, 'search $label', const Duration(minutes: 5), state: () => 'status=${tab.resultsBloc.state.status.name}');
         var s = tab.resultsBloc.state;
         _log('$label: status=${s.status.name} items=${s.items.length} more=${s.morePages} '
             'onlyLexical=${s.onlyLexical} in ${sw.elapsedMilliseconds} ms');
@@ -250,7 +256,7 @@ void main() {
           try {
             tab.resultsBloc.add(const SemanticMoreResultsRequested());
             await _waitFor(() => taken, 'page 2 of $label to start', const Duration(seconds: 30), state: page2State);
-            await _waitFor(() => ended, 'page 2 of $label', const Duration(minutes: 10), state: page2State);
+            await _waitFor(() => ended, 'page 2 of $label', const Duration(minutes: 3), state: page2State);
           } finally {
             await sub.cancel();
           }
@@ -299,6 +305,14 @@ void main() {
         return s;
       }
 
+      // fail fast: the leg stops after the checks of the first search with a
+      // failed check (its own checks and diagnostics are logged first); the
+      // waits above are far over the times seen (search 5-10 s, page 2 1-8 s,
+      // runs 50590357437 and 50599983881)
+      void stopIfFailed() {
+        if (failures.isNotEmpty) throw const _StopAtFailure();
+      }
+
       SemanticResultItem? sample;
       for (final (i, q) in _queries.indexed) {
         final hybrid = await run('hybrid $i', SemanticQueryOptions(query: q));
@@ -307,10 +321,12 @@ void main() {
         check(!hybrid.onlyLexical, 'hybrid $i ran the semantic side');
         check(hybrid.items.any((r) => r.semanticScore != null), 'hybrid $i has semantic hits');
         check(hybrid.items.every((r) => r.title.isNotEmpty), 'hybrid $i results have titles');
+        stopIfFailed();
         final semantic = await run('semantic-only $i', SemanticQueryOptions(query: q, includeLexical: false));
         check(semantic.status == SemanticResultsStatus.loaded, 'semantic-only $i loaded');
         check(semantic.items.isNotEmpty, 'semantic-only $i has results');
         check(semantic.items.every((r) => r.semanticScore != null), 'semantic-only $i: every hit is semantic');
+        stopIfFailed();
         sample ??= semantic.items.firstWhere(
           (r) => _plain(r.snippetHtml).length >= 40,
           orElse: () => semantic.items.first,
@@ -326,12 +342,15 @@ void main() {
         final at = self.items.indexWhere((r) => r.id == line.id || r.merged.any((m) => m.id == line.id));
         _log('self: line found at ${at < 0 ? 'none' : at + 1} of ${self.items.length}');
         check(at >= 0 && at < 10, 'a line finds itself in the top 10 (semantic only)');
+        stopIfFailed();
         final hybrid = await run('self hybrid', SemanticQueryOptions(query: query));
         final h = hybrid.items.indexWhere((r) => r.id == line.id || r.merged.any((m) => m.id == line.id));
         check(h >= 0 && h < 10, 'a line finds itself in the top 10 (hybrid)');
       } else {
         check(false, 'a sample line for the self search');
       }
+    } on _StopAtFailure {
+      _log('stopped at the first failure');
     } catch (e, st) {
       failures.add('error: $e');
       _log('ERROR $e\n$st');

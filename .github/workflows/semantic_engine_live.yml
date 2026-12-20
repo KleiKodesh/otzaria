@@ -18,7 +18,7 @@ on:
         description: Otzaria/SeforimLibrary seforim.db release (empty = latest)
         default: ''
       platforms:
-        description: Comma-separated (windows,linux,macos)
+        description: Comma-separated, no spaces (windows,linux,macos)
         default: windows,linux,macos
   push:
     branches: [dev]
@@ -33,9 +33,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: semantic-engine-live-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   live:
@@ -48,6 +45,11 @@ jobs:
           - { platform: linux, os: ubuntu-latest, lib: libseforim_search_native.so, image: 'debian:bookworm-slim' }
           - { platform: macos, os: macos-latest, lib: libseforim_search_native.dylib }
     runs-on: ${{ matrix.os }}
+    # one group per leg: a newer run of a leg cancels the older run of that
+    # leg only; a leg not selected (platforms input) gets a group of its own
+    concurrency:
+      group: ${{ format('semantic-engine-live-{0}-{1}-{2}', github.ref, matrix.platform, contains(format(',{0},', inputs.platforms || 'windows,linux,macos'), format(',{0},', matrix.platform)) && 'on' || github.run_id) }}
+      cancel-in-progress: true
     container:
       image: ${{ matrix.image || '' }}
       # host folders the job does not need, removed for disk space (Linux)
@@ -68,8 +70,11 @@ jobs:
     steps:
       - name: Platform selected
         id: on
+        env:
+          PLATFORMS: ${{ inputs.platforms || 'windows,linux,macos' }}
+          # the same rule as the job's concurrency group (case aside)
         run: |
-          list="${{ inputs.platforms || 'windows,linux,macos' }}"
+          list=$(printf '%s' "$PLATFORMS" | tr 'A-Z' 'a-z')
           case ",$list," in *",${{ matrix.platform }},"*) echo "run=true" >> "$GITHUB_OUTPUT" ;; *) echo "run=false" >> "$GITHUB_OUTPUT" ;; esac
 
       - name: Linux container base, disk space

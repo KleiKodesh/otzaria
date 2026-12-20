@@ -9,7 +9,9 @@ description: >
   user-define to `source: cargo`. The hook then runs cargo once per target
   architecture (a universal macOS build: arm64 and x86_64; Android: one per
   ABI). The hook keeps only the CARGO_* / RUSTUP_* / PATH / HOME variables,
-  so Android gets the NDK compilers by name on PATH.
+  so Android gets the NDK compilers by name on PATH. It pins the job's Rust
+  toolchain for the steps after it (RUSTUP_TOOLCHAIN, RUSTUP_HOME,
+  CARGO_HOME, no automatic toolchain installs).
 
 inputs:
   rust-targets:
@@ -37,6 +39,7 @@ runs:
       shell: bash
       env:
         RUST_HOST: ${{ inputs.rust-host }}
+        RUST_TARGETS: ${{ inputs.rust-targets }}
       run: |
         set -euo pipefail
         # Windows checkouts may have CRLF lines: perl matches either ending
@@ -69,11 +72,46 @@ runs:
             echo "rustc host $host: installing the stable toolchain for $RUST_HOST"
             rustup toolchain install "stable-$RUST_HOST" --profile minimal --force-non-host
             rustup default "stable-$RUST_HOST"
+            for target in ${RUST_TARGETS//,/ }; do rustup target add --toolchain "stable-$RUST_HOST" "$target"; done
             host=$(rustc -vV | perl -ne 'print $1 if /^host:\s*(\S+)/')
           fi
           echo "rustc host: $host"
           [ "$host" = "$RUST_HOST" ] || { echo "::error::rustc host is $host, this build needs $RUST_HOST"; exit 1; }
         fi
+        # cargo as the hook runs it: only the variables Dart hooks keep
+        # (hooks_runner hook_environment.dart; here the ones rustup and cargo
+        # read), with the toolchain named, not left to rustup's default
+        toolchain=$(rustup show active-toolchain | perl -ne 'print $1 if /^(\S+)/')
+        [ -n "$toolchain" ] || { echo "::error::no active Rust toolchain"; exit 1; }
+        # the homes as absolute values in the job's environment too, and no
+        # silent toolchain download into a wrong home
+        rustup_home=$(rustup show home)
+        cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+        # native Windows tools read the variables literally: no MSYS paths
+        if command -v cygpath >/dev/null; then cargo_home=$(cygpath -w "$cargo_home"); fi
+        {
+          echo "RUSTUP_TOOLCHAIN=$toolchain"
+          echo "RUSTUP_HOME=$rustup_home"
+          echo "CARGO_HOME=$cargo_home"
+          echo "RUSTUP_AUTO_INSTALL=0"
+        } >> "$GITHUB_ENV"
+        echo "toolchain $toolchain, RUSTUP_HOME $rustup_home, CARGO_HOME $cargo_home, HOME $HOME"
+        hook_env=(PATH="$PATH" HOME="$HOME" RUSTUP_TOOLCHAIN="$toolchain" RUSTUP_HOME="$rustup_home" CARGO_HOME="$cargo_home" RUSTUP_AUTO_INSTALL=0)
+        for v in USERPROFILE SYSTEMROOT TEMP TMP TMPDIR $(env | perl -ne 'print "$1 " if /^((?:CARGO|RUSTUP)_[A-Z0-9_]*)=/ && $1 !~ /^(CARGO_HOME|RUSTUP_HOME|RUSTUP_TOOLCHAIN|RUSTUP_AUTO_INSTALL)$/'); do
+          [ -n "${!v:-}" ] && hook_env+=("$v=${!v}")
+        done
+        # the cargo the hook takes first (PATH) must be rustup's proxy, which
+        # honours the toolchain and its targets, not another installed cargo
+        norm() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+        resolved=$(env -i "${hook_env[@]}" sh -c 'command -v cargo')
+        [[ "$(norm "$resolved")" == "$(norm "$cargo_home")/bin/cargo"* ]] || { echo "::error::the hook would run $resolved, not rustup's cargo in $cargo_home/bin"; exit 1; }
+        hook_cargo=$(env -i "${hook_env[@]}" cargo -V)
+        hook_rustc=$(env -i "${hook_env[@]}" rustc -vV | perl -ne 'print $1 if /^release:\s*(\S+)/')
+        echo "in the hook's environment: $hook_cargo, rustc $hook_rustc"
+        installed=$(env -i "${hook_env[@]}" rustup target list --installed)
+        for target in ${RUST_TARGETS//,/ }; do
+          grep -qx "$target" <<<"$installed" || { echo "::error::Rust target $target is not installed for $toolchain"; exit 1; }
+        done
 
     - name: NDK compilers for the hook's cargo (Android)
       if: inputs.android == 'true'

@@ -18,6 +18,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:otzaria/app.dart';
+import 'package:otzaria/core/messages/semantic_search_messages.dart';
 import 'package:otzaria/core/startup_timeline.dart';
 import 'package:otzaria/main.dart' as app;
 import 'package:otzaria/navigation/bloc/navigation_bloc.dart';
@@ -209,18 +210,54 @@ void main() {
         var s = tab.resultsBloc.state;
         _log('$label: status=${s.status.name} items=${s.items.length} more=${s.morePages} '
             'onlyLexical=${s.onlyLexical} in ${sw.elapsedMilliseconds} ms');
+        String page2State() {
+          final x = tab.resultsBloc.state;
+          return 'status=${x.status.name} loadingMore=${x.isLoadingMore} items=${x.items.length} '
+              'more=${x.morePages} message=${x.message}';
+        }
+
+        // one Load More, by the request's own transitions: taken
+        // (loadingMore), then ended with a settled state (the next page, an
+        // empty page, a message, or a search refreshed from the start)
+        Future<void> loadMore() async {
+          var taken = false;
+          var ended = false;
+          final sub = tab.resultsBloc.stream.listen((x) {
+            if (x.isLoadingMore) {
+              taken = true;
+            } else if (taken &&
+                x.status != SemanticResultsStatus.loading &&
+                x.status != SemanticResultsStatus.initial) {
+              ended = true;
+            }
+          });
+          try {
+            tab.resultsBloc.add(const SemanticMoreResultsRequested());
+            await _waitFor(() => taken, 'page 2 of $label to start', const Duration(seconds: 30), state: page2State);
+            await _waitFor(() => ended, 'page 2 of $label', const Duration(minutes: 10), state: page2State);
+          } finally {
+            await sub.cancel();
+          }
+        }
+
         if (s.status == SemanticResultsStatus.loaded && s.morePages) {
           final first = s.items.length;
           final page2 = Stopwatch()..start();
-          tab.resultsBloc.add(const SemanticMoreResultsRequested());
-          await _waitFor(() {
-            final x = tab.resultsBloc.state;
-            return !x.isLoadingMore && x.items.length > first;
-          }, 'page 2 of $label', const Duration(minutes: 10));
+          await loadMore();
           s = tab.resultsBloc.state;
+          _log('$label page 2: ${page2State()} in ${page2.elapsedMilliseconds} ms');
+          // a fresh search has no reason to restart its engine session or
+          // change mode on its first Load More: a refresh is a failure
+          check(s.message != SemanticSearchMessages.resultsRefreshed, '$label: page 2 without a refresh');
+          check(s.message == null, '$label: page 2 without a failure');
           final ids = s.items.map((i) => i.id).toSet();
-          _log('$label page 2: items=${s.items.length} in ${page2.elapsedMilliseconds} ms');
           check(ids.length == s.items.length, '$label: page 2 repeats no result');
+          if (s.items.length == first && !s.morePages && s.message == null) {
+            // the bloc's own rule: an empty page ends the list
+            _log('$label: page 2 was empty (no more results)');
+          } else {
+            check(s.items.length > first, '$label: page 2 has results');
+          }
         }
         return s;
       }

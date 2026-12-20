@@ -192,7 +192,12 @@ void main() {
           final budget = left < const Duration(minutes: 90) ? left : const Duration(minutes: 90);
           await _waitFor(() => finished, 'semantic download', budget.isNegative ? Duration.zero : budget, state: () {
             final a = repo.availability;
-            return 'phase=${a.phase.name} progress=${a.progress} failure=${a.failure}';
+            final p = a.progress;
+            final progress = p == null
+                ? 'none'
+                : '${p.item.name} step ${p.step}/${p.stepCount} ${p.receivedBytes}/${p.totalBytes ?? '?'} bytes'
+                    '${p.checking ? ' checking' : ''}${p.staged ? ' staged' : ''}';
+            return 'phase=${a.phase.name} progress=$progress failure=${a.failure}';
           });
           await repo.pendingJob;
           final failure = repo.availability.failure;

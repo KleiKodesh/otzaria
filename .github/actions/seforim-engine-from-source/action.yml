@@ -5,8 +5,11 @@ description: >
   engine's GitHub release for the package version (prebuilt) does not exist,
   so a release build must not depend on it. Run after `flutter pub get`: it
   checks that pub's checkout of seforim_search is the pinned commit, fetches
-  the engine's submodules there (pub does not), and sets the hook's
-  user-define to `source: cargo`. The hook then runs cargo once per target
+  the engine's submodules there (pub does not) and checks that the hook's
+  default source (prebuilt) has no pinned release for this package version,
+  so the hook takes its cargo route (lib/src/hook/native_source.dart:
+  no pinned prebuilt + cargo + sources = cargo). No tracked file changes.
+  The hook then runs cargo once per target
   architecture (a universal macOS build: arm64 and x86_64; Android: one per
   ABI). The hook keeps only the CARGO_* / RUSTUP_* / PATH / HOME variables,
   so Android gets the NDK compilers by name on PATH. It pins the job's Rust
@@ -42,6 +45,16 @@ runs:
         RUST_TARGETS: ${{ inputs.rust-targets }}
       run: |
         set -euo pipefail
+        # rustup's cargo first on PATH, here and in later steps (a job may
+        # move CARGO_HOME while the image's own cargo stays on PATH)
+        cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+        if command -v cygpath >/dev/null; then
+          export PATH="$(cygpath -u "$cargo_bin"):$PATH"
+          cygpath -w "$cargo_bin" >> "$GITHUB_PATH"
+        else
+          export PATH="$cargo_bin:$PATH"
+          echo "$cargo_bin" >> "$GITHUB_PATH"
+        fi
         # Windows checkouts may have CRLF lines: perl matches either ending
         pinned=$(perl -ne 'if (/^  seforim_search:/) { $f = 1 } if ($f && /resolved-ref:\s*"?([0-9a-f]{40})/) { print $1; exit }' pubspec.lock)
         [ -n "$pinned" ] || { echo "::error::no resolved-ref for seforim_search in pubspec.lock"; exit 1; }
@@ -58,14 +71,24 @@ runs:
         git -C "$repo" -c core.longpaths=true submodule update --init --recursive --depth 1
         git -C "$repo" submodule status --recursive
         test -f "$repo/engine-ffi/Cargo.toml"
-        # pubspec.yaml: hooks.user_defines.seforim_search.source prebuilt -> cargo
+        # the hook's source stays its default (prebuilt): it builds with cargo
+        # only while no prebuilt release is pinned for this package version
         n=$(perl -ne '$n++ if /^      source: prebuilt\r?$/; END { print $n + 0 }' pubspec.yaml)
-        [ "$n" = 1 ] || { echo "::error::expected one 'source: prebuilt' hook user-define in pubspec.yaml, found $n"; exit 1; }
-        perl -pi -e 's/^(      source: )prebuilt(\r?)$/${1}cargo$2/' pubspec.yaml
-        grep -n -B2 '^      source: cargo' pubspec.yaml
+        [ "$n" = 1 ] || { echo "::error::expected the seforim_search hook user-define 'source: prebuilt' in pubspec.yaml"; exit 1; }
+        version=$(perl -ne 'if (/^version:\s*(\S+)/) { print $1; exit }' "$root/pubspec.yaml")
+        # the generated declaration: const String? releaseTag = 'v..'; or = null;
+        hashes="$root/lib/src/hook/asset_hashes.g.dart"
+        tag=$(perl -ne 'if (/^\s*const\s+String\??\s+releaseTag\s*=\s*(?:["\x27]([^"\x27]*)["\x27]|(null))\s*;/) { print defined $1 ? $1 : "null"; exit }' "$hashes" 2>/dev/null || true)
+        [ -n "$tag" ] || { echo "::error::cannot read releaseTag from $hashes: the hook's source cannot be checked"; exit 1; }
+        echo "seforim_search $version; pinned prebuilt release: $tag"
+        [ -n "$version" ] || { echo "::error::no version in seforim_search's pubspec.yaml"; exit 1; }
+        [ "$tag" != "v$version" ] || { echo "::error::seforim_search $version has a pinned prebuilt release ($tag): the hook would download it, not build from source"; exit 1; }
         # cargo's build tree outside the pub cache (which flutter-action may
-        # save) and on a short path (Windows); the hook reads it too
-        echo "CARGO_TARGET_DIR=$RUNNER_TEMP/seforim-target" >> "$GITHUB_ENV"
+        # save) and on a short path (Windows); the hook reads it too. A native
+        # path: Windows cargo reads it literally.
+        target_dir="$RUNNER_TEMP/seforim-target"
+        if command -v cygpath >/dev/null; then target_dir=$(cygpath -w "$target_dir"); fi
+        echo "CARGO_TARGET_DIR=$target_dir" >> "$GITHUB_ENV"
         if [ -n "$RUST_HOST" ]; then
           host=$(rustc -vV | perl -ne 'print $1 if /^host:\s*(\S+)/')
           if [ "$host" != "$RUST_HOST" ]; then
@@ -100,11 +123,12 @@ runs:
         for v in USERPROFILE SYSTEMROOT TEMP TMP TMPDIR $(env | perl -ne 'print "$1 " if /^((?:CARGO|RUSTUP)_[A-Z0-9_]*)=/ && $1 !~ /^(CARGO_HOME|RUSTUP_HOME|RUSTUP_TOOLCHAIN|RUSTUP_AUTO_INSTALL)$/'); do
           [ -n "${!v:-}" ] && hook_env+=("$v=${!v}")
         done
-        # the cargo the hook takes first (PATH) must be rustup's proxy, which
-        # honours the toolchain and its targets, not another installed cargo
-        norm() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+        # the cargo the hook takes first (PATH) must be a rustup proxy (rustup
+        # beside it), which honours the toolchain and its targets, not another
+        # installed cargo
         resolved=$(env -i "${hook_env[@]}" sh -c 'command -v cargo')
-        [[ "$(norm "$resolved")" == "$(norm "$cargo_home")/bin/cargo"* ]] || { echo "::error::the hook would run $resolved, not rustup's cargo in $cargo_home/bin"; exit 1; }
+        proxy_dir=$(dirname "$resolved")
+        [ -e "$proxy_dir/rustup" ] || [ -e "$proxy_dir/rustup.exe" ] || { echo "::error::the hook would run $resolved, which is not a rustup proxy"; exit 1; }
         hook_cargo=$(env -i "${hook_env[@]}" cargo -V)
         hook_rustc=$(env -i "${hook_env[@]}" rustc -vV | perl -ne 'print $1 if /^release:\s*(\S+)/')
         echo "in the hook's environment: $hook_cargo, rustc $hook_rustc"

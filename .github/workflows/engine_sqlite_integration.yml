@@ -38,7 +38,7 @@ jobs:
     name: Engine SQLite (Android emulator)
     if: github.event_name == 'pull_request' || inputs.android
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 110
     steps:
       - name: Checkout code
         uses: actions/checkout@v7.0.1
@@ -77,6 +77,12 @@ jobs:
 
       - name: Install dependencies
         run: flutter pub get
+
+      - name: Search engine from source (pinned commit)
+        uses: ./.github/actions/seforim-engine-from-source
+        with:
+          android: 'true'
+          rust-targets: armv7-linux-androideabi,aarch64-linux-android,x86_64-linux-android
 
       - name: Run engine SQLite integration test
         uses: reactivecircus/android-emulator-runner@v2

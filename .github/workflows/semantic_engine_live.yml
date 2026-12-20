@@ -149,7 +149,9 @@ jobs:
           update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-14 100
           # the app's WPE web view (as flutter_tests.yml build_linux)
           asset="wpe-runtime-2.48.7-linux-x86_64.tar.zst"
-          bash tool/ci/download_verified_wpe_sdk.sh x86_64 2.48.7 ca7e706c0ec2f66623fede2c369e3e13339448843e125f2ccd1553f4a3c4bcaf "/tmp/$asset"
+          # the download reads GITHUB_TOKEN (unauthenticated, the API call
+          # shares the runner address's 60 calls an hour and got 403)
+          GITHUB_TOKEN="$GH_TOKEN" bash tool/ci/download_verified_wpe_sdk.sh x86_64 2.48.7 ca7e706c0ec2f66623fede2c369e3e13339448843e125f2ccd1553f4a3c4bcaf "/tmp/$asset"
           mkdir -p /opt
           tar -C /opt -I zstd -xf "/tmp/$asset"
           {

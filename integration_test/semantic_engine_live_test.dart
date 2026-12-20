@@ -13,6 +13,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -57,6 +58,22 @@ Future<void> _waitFor(bool Function() ready, String what, Duration timeout, {Str
   }
 }
 
+var _frames = 0;
+
+/// Where the start-up stands: the last start-up phases and marks, and whether
+/// frames are being drawn (the App widget appears only in a frame).
+String _startup() {
+  final t = StartupTimeline.instance.toJson();
+  List<Object?> last(String key) {
+    final all = (t[key] as List?) ?? const [];
+    return [for (final e in all.skip(all.length > 4 ? all.length - 4 : 0)) (e as Map)['name']];
+  }
+
+  final s = SchedulerBinding.instance;
+  return 'reveal=${t['revealMs']} phases=${last('phases')} marks=${last('marks')} '
+      'frames=$_frames scheduled=${s.hasScheduledFrame} schedulerPhase=${s.schedulerPhase.name}';
+}
+
 String _plain(String html) => html
     .replaceAll(RegExp(r'<[^>]*>'), '')
     .replaceAll('&quot;', '"')
@@ -86,16 +103,15 @@ void main() {
         Directory(_out).createSync(recursive: true);
         _file = File('$_out/semantic_live.log').openWrite();
       }
+      SchedulerBinding.instance.addPersistentFrameCallback((_) => _frames++);
       app.main(const []);
-      // the App widget is enough (the reveal mark is logged, not required: a
-      // release build under a virtual display may never record it)
       await _waitFor(
         () => find.byType(App).evaluate().isNotEmpty,
         'app widget',
-        const Duration(minutes: 30),
-        state: () => 'reveal=${StartupTimeline.instance.toJson()['revealMs']}',
+        const Duration(minutes: 10),
+        state: _startup,
       );
-      _log('app widget up; reveal=${StartupTimeline.instance.toJson()['revealMs']}');
+      _log('app widget up; ${_startup()}');
       final open = Stopwatch()..start();
       var opened = false;
       Object? openError;

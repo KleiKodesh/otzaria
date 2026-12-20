@@ -158,11 +158,28 @@ jobs:
         if: steps.on.outputs.run == 'true'
         working-directory: engine
         run: |
-          set -o pipefail
+          set +e -o pipefail
           start=$SECONDS
-          cargo build --release --locked -p engine-ffi 2>&1 | tail -3
-          echo "ENGINE BUILD exit=${PIPESTATUS[0]} in $((SECONDS-start)) s"
-          ls -l target/release/${{ matrix.lib }}
+          cargo build --release --locked -p engine-ffi > "$RUNNER_TEMP/cargo.log" 2>&1
+          code=$?
+          if [ $code != 0 ]; then grep -E -A8 '^(error|warning: build failed)' "$RUNNER_TEMP/cargo.log" | head -120; fi
+          tail -3 "$RUNNER_TEMP/cargo.log"
+          echo "ENGINE BUILD exit=$code in $((SECONDS-start)) s"
+          [ $code = 0 ] || exit $code
+          ls -l target/release/${{ matrix.lib }} || exit 1
+          if [ "${{ runner.os }}" = macOS ]; then
+            # the release app is universal: the build hook runs cargo once per
+            # architecture (hook/build.dart _cargoBuild, --target for the
+            # non-host triple); building the x86_64 slice here shows its errors
+            # in full and leaves the hook's run up to date
+            cargo build --release --locked -p engine-ffi --target x86_64-apple-darwin > "$RUNNER_TEMP/cargo-x64.log" 2>&1
+            code=$?
+            if [ $code != 0 ]; then grep -E -A8 '^(error|warning: build failed)' "$RUNNER_TEMP/cargo-x64.log" | head -120; fi
+            tail -3 "$RUNNER_TEMP/cargo-x64.log"
+            echo "ENGINE BUILD x86_64 exit=$code"
+            [ $code = 0 ] || exit $code
+            lipo -info target/release/${{ matrix.lib }} target/x86_64-apple-darwin/release/${{ matrix.lib }} || exit 1
+          fi
 
       - name: Point the app at the engine checkout and the cargo-built library
         if: steps.on.outputs.run == 'true'
@@ -262,9 +279,12 @@ jobs:
       - name: Unit tests of the semantic backend
         if: steps.on.outputs.run == 'true' && runner.os == 'Windows'
         run: |
+          set +e
           flutter test test/semantic_search/engine/seforim_semantic_backend_test.dart \
-            test/semantic_search/semantic_personal_scope_engine_test.dart 2>&1 | sed 's/[^ -~]/?/g' | tail -15
-          exit ${PIPESTATUS[0]}
+            test/semantic_search/semantic_personal_scope_engine_test.dart --reporter expanded > "$RUNNER_TEMP/unit.log" 2>&1
+          code=$?
+          sed 's/[^ -~]/?/g' "$RUNNER_TEMP/unit.log" | grep -v '^\s*$' | tail -80
+          exit $code
 
       # Flutter Driver does not run release builds: the app is built in release
       # with the test as its entry point and the built executable is run; the
@@ -272,11 +292,15 @@ jobs:
       - name: Release build with the live test as entry point
         if: steps.on.outputs.run == 'true'
         run: |
-          set -o pipefail
+          set +e -o pipefail
           start=$SECONDS
           flutter build ${{ matrix.platform }} --release --target=integration_test/semantic_engine_live_test.dart \
-            --dart-define=LIVE_OUT="$RUNNER_TEMP/live" 2>&1 | sed 's/[^ -~]/?/g' | tail -25
-          code=${PIPESTATUS[0]}
+            --dart-define=LIVE_OUT="$RUNNER_TEMP/live" > "$RUNNER_TEMP/build.log" 2>&1
+          code=$?
+          if [ $code != 0 ]; then grep -E -B2 -A12 '(^error|error:|Error:|cargo build failed)' "$RUNNER_TEMP/build.log" | sed 's/[^ -~]/?/g' | head -200; fi
+          # macOS: the build hook's cargo runs, one per architecture
+          grep -E 'seforim_search|Compiling engine-ffi|apple-darwin' "$RUNNER_TEMP/build.log" | sed 's/[^ -~]/?/g' | head -20 || true
+          sed 's/[^ -~]/?/g' "$RUNNER_TEMP/build.log" | tail -25
           echo "BUILD exit=$code in $((SECONDS-start)) s"
           exit $code
 
@@ -290,6 +314,10 @@ jobs:
             *) exe=$(find build/linux/x64/release/bundle -maxdepth 1 -type f -perm -u+x | head -1) ;;
           esac
           echo "running $exe"
+          if [ "${{ runner.os }}" = macOS ]; then
+            # one slice per architecture, each from the build hook's cargo run
+            find "$app/Contents/Frameworks" -path '*seforim_search*' -type f -perm -u+x -exec lipo -info {} \; || true
+          fi
           set +e
           start=$SECONDS
           if [ "${{ runner.os }}" = Linux ]; then xvfb-run -a "$exe" > "$RUNNER_TEMP/app.out" 2>&1; else "$exe" > "$RUNNER_TEMP/app.out" 2>&1; fi

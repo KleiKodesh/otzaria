@@ -1,11 +1,13 @@
 // The semantic search scope over library, personal and attached books
 // (ported from the old engine test to the seforim backend): the app's scope
 // facets become the engine's book filter (BookCatalog.booksFor, the same as
-// the lexical search), and each book keeps its own key.
+// the lexical search), and each book keeps its own key. A library book brings
+// its notes book (noteIdBase + id), which resolves to the same book.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/models/books.dart';
 import 'package:otzaria/search/seforim/seforim_backend.dart';
 import 'package:otzaria/semantic_search/models/semantic_mode_gate.dart';
+import 'package:seforim_search/seforim_db.dart' show noteIdBase;
 
 const _userBase = 1 << 51;
 
@@ -36,7 +38,12 @@ void main() {
         isTrue,
       );
       final ids = catalog.booksFor(semanticScopeFacets(facets));
-      expect(ids?.toSet(), selection.map((book) => book.id).toSet());
+      expect(ids?.toSet(), {
+        for (final book in selection) ...[
+          book.id,
+          if (book.id < _userBase) noteIdBase + book.id,
+        ],
+      });
       expect({for (final id in ids!) catalog.of(id)!.key}, selection.map((book) => book.key).toSet());
     }
   });

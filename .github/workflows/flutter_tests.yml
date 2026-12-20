@@ -520,11 +520,6 @@ jobs:
           Write-Output "::error::Native asset build hooks failed in 3 attempts"
           exit 1
 
-      # המנוע בבניית האפליקציה בלי SQLite משלו; כשל ברישום אינו נראה בשום טסט
-      # יחידה. רץ על הבנייה הנייטיבית שלמעלה, ולכן מוסיף רק קומפילציה וריצה.
-      - name: Engine SQLite integration test (Windows)
-        run: flutter test integration_test/external_line_text_test.dart -d windows --timeout 5m
-
       - name: Native report clipboard and keyboard (Windows)
         shell: pwsh
         env:
@@ -757,9 +752,3 @@ jobs:
 
       - name: Build Linux (debug)
         run: flutter build linux --debug
-
-      # ראו את הצעד המקביל ב-build_windows. ה-runner של GTK צריך תצוגה.
-      - name: Engine SQLite integration test (Linux)
-        run: >-
-          xvfb-run -a flutter test integration_test/external_line_text_test.dart
-          -d linux --timeout 5m

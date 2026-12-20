@@ -91,6 +91,20 @@ class _FakeReadyController extends PdfViewerController {
     await revealGate?.future;
   }
 
+  // the search view puts the opened page back on top after centering a
+  // match (pdf_search_screen.dart _goToMatchOnPage); a real controller needs
+  // a mounted viewer for it; here it is counted, the page left as it is
+  int pageResets = 0;
+
+  @override
+  Future<void> goToPage({
+    required int pageNumber,
+    PdfPageAnchor? anchor,
+    Duration duration = const Duration(milliseconds: 200),
+  }) async {
+    pageResets++;
+  }
+
   @override
   FutureOr<T?> useDocument<T>(
     FutureOr<T> Function(PdfDocument document) task, {

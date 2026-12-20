@@ -298,8 +298,11 @@ jobs:
             --dart-define=LIVE_OUT="$RUNNER_TEMP/live" > "$RUNNER_TEMP/build.log" 2>&1
           code=$?
           if [ $code != 0 ]; then grep -E -B2 -A12 '(^error|error:|Error:|cargo build failed)' "$RUNNER_TEMP/build.log" | sed 's/[^ -~]/?/g' | head -200; fi
-          # macOS: the build hook's cargo runs, one per architecture
-          grep -E 'seforim_search|Compiling engine-ffi|apple-darwin' "$RUNNER_TEMP/build.log" | sed 's/[^ -~]/?/g' | head -20 || true
+          if [ "${{ runner.os }}" = macOS ]; then
+            # the build hook's output per architecture (hook/build.dart copies
+            # each cargo build into its own output directory)
+            find .dart_tool -name '${{ matrix.lib }}' -type f -exec lipo -info {} \; || true
+          fi
           sed 's/[^ -~]/?/g' "$RUNNER_TEMP/build.log" | tail -25
           echo "BUILD exit=$code in $((SECONDS-start)) s"
           exit $code
@@ -310,7 +313,7 @@ jobs:
         run: |
           case "${{ runner.os }}" in
             Windows) exe=$(ls build/windows/x64/runner/Release/*.exe | head -1) ;;
-            macOS) app=$(ls -d build/macos/Build/Products/Release/*.app | head -1); exe="$app/Contents/MacOS/$(defaults read "$PWD/$app/Contents/Info" CFBundleExecutable)" ;;
+            macOS) app=$(ls -d build/macos/Build/Products/Release/*.app | head -1); exe="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")" ;;
             *) exe=$(find build/linux/x64/release/bundle -maxdepth 1 -type f -perm -u+x | head -1) ;;
           esac
           echo "running $exe"

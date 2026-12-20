@@ -146,7 +146,7 @@ void main() {
     );
     port.failure = se.SeforimEngineException('vector install [corrupt]: x');
     await expectLater(
-      backend.passageHighlights('q', [SemanticHighlightTarget(filePath: 'id:1', id: BigInt.one)], cancel: SemanticCancelHandle()),
+      backend.coverage('v', cancel: SemanticCancelHandle()),
       throwsA(isA<SemanticFailure>().having((f) => f.kind, 'kind', SemanticFailureKind.artifactCorrupt)),
     );
   });

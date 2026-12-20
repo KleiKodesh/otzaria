@@ -84,7 +84,13 @@ String _plain(String html) => html
     .trim();
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // Every frame the app asks for is drawn. The binding's default policy
+  // (fadePointers) draws only frames the test pumps: the app's own frames
+  // (the bootstrap's setState that builds App, everything after) were
+  // skipped, so App never appeared and the window was never revealed
+  // (run 50578805101: frames=0 with a frame scheduled, on Linux).
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized().framePolicy =
+      LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('semantic search on the engine layer, live', (tester) async {
     final savedOnError = FlutterError.onError;

@@ -114,7 +114,7 @@ jobs:
         if: steps.on.outputs.run == 'true'
         uses: actions/checkout@v4
         with:
-          repository: KleiKodesh/SeforimLibrarySearchEngine
+          repository: Otzaria/SeforimSearchEngine
           ref: ${{ steps.pin.outputs.ref }}
           path: engine
           submodules: recursive

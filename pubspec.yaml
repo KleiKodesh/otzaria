@@ -133,7 +133,7 @@ dependencies:
   # seforim-engine branch: the full-text and semantic search engine (KleiKodesh).
   seforim_search:
     git:
-      url: https://github.com/KleiKodesh/SeforimLibrarySearchEngine
+      url: https://github.com/Otzaria/SeforimSearchEngine
       path: dart/seforim_search
       ref: 58de2e513b29ced0d4b0a6e53f5558239c311903
   # חוזה הדיווחים מול השרת, משותף עם "עדכוני אוצריא" (Dart טהור).
@@ -549,7 +549,7 @@ dart_pre_commit:
   pull-up-dependencies: false
 
 # seforim-engine branch: the seforim_search native library is the engine's
-# prebuilt release library (KleiKodesh/SeforimLibrarySearchEngine release
+# prebuilt release library (Otzaria/SeforimSearchEngine release
 # v<package version>), SHA-256 pinned in the package; a version with no pinned
 # release (0.3.0 at the ref above) is built with cargo from a checkout of the
 # engine at that ref with its submodules, handed over as `source: file`

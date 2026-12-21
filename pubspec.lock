@@ -1617,7 +1617,7 @@ packages:
       path: "dart/seforim_search"
       ref: "58de2e513b29ced0d4b0a6e53f5558239c311903"
       resolved-ref: "58de2e513b29ced0d4b0a6e53f5558239c311903"
-      url: "https://github.com/KleiKodesh/SeforimLibrarySearchEngine"
+      url: "https://github.com/Otzaria/SeforimSearchEngine"
     source: git
     version: "0.3.0"
   sentry:

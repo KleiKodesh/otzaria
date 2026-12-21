@@ -36,7 +36,7 @@ jobs:
       - name: Checkout engine
         uses: actions/checkout@v4
         with:
-          repository: KleiKodesh/SeforimLibrarySearchEngine
+          repository: Otzaria/SeforimSearchEngine
           ref: 85cf876597ee8627739d57081fc81f235d62e2e0
           path: engine
           submodules: recursive
@@ -159,4 +159,4 @@ jobs:
           Compress-Archive -Path "$dir\*" -DestinationPath $zip
           gh release create "test-$sha" $zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease `
             --title "Seforim engine test build $sha" `
-            --notes "Test build of branch dev ($sha) on SeforimLibrarySearchEngine 85cf876. Windows x64: unzip and run otzaria.exe. Not for general use."
+            --notes "Test build of branch dev ($sha) on SeforimSearchEngine 85cf876. Windows x64: unzip and run otzaria.exe. Not for general use."

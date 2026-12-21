@@ -2,7 +2,7 @@ name: Seforim engine live test
 
 # seforim-engine branch: runs integration_test/seforim_live_test.dart on Windows
 # against the full seforim.db. The engine library is built here with cargo from
-# a checkout of KleiKodesh/SeforimLibrarySearchEngine (the pinned prebuilt
+# a checkout of Otzaria/SeforimSearchEngine (the pinned prebuilt
 # release may not exist yet) and handed to the seforim_search build hook as
 # `source: file`. The first start builds the library index; the test logs each
 # stage. Results are printed into the log (artifacts are not read back).
@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       engine_ref:
-        description: SeforimLibrarySearchEngine ref to build
+        description: SeforimSearchEngine ref to build
         default: master
       db_tag:
         description: Otzaria/SeforimLibrary seforim.db release
@@ -51,7 +51,7 @@ jobs:
       - name: Checkout engine
         uses: actions/checkout@v4
         with:
-          repository: KleiKodesh/SeforimLibrarySearchEngine
+          repository: Otzaria/SeforimSearchEngine
           ref: ${{ inputs.engine_ref || 'f566d5be76ddc78d89a4c4e7ac17bc69d86e2063' }}
           path: engine
           submodules: recursive

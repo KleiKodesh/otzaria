@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/indexing/services/release_index_builder_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:otzaria_search/otzaria_search.dart';
+import 'package:otzaria_search/seforim_db.dart' show noteIdBase;
 
 void main() {
   late StringBuffer out;
@@ -61,14 +62,79 @@ void main() {
     expect(p.isAbsolute(seen!.indexPath), isTrue);
   });
 
-  test('index meta carries the engine format and schema', () {
-    ReleaseIndexBuilderCli.writeIndexMeta(tmp.path);
+  test('index meta carries the engine format, schema, version, options and line text version', () {
+    ReleaseIndexBuilderCli.writeIndexMeta(
+      tmp.path,
+      engineVersion: 'otzaria_search@abc',
+    );
     final meta = jsonDecode(
       File(
         p.join(tmp.path, ReleaseIndexBuilderCli.indexMetaFileName),
       ).readAsStringSync(),
     );
-    expect(meta, {'format': indexFormat, 'schema_version': indexSchemaVersion});
+    expect(meta, {
+      'format': indexFormat,
+      'schema_version': indexSchemaVersion,
+      'engine_version': 'otzaria_search@abc',
+      'options': {'positions': true, 'keepMarks': true, 'textParts': true},
+      'line_text_version': 4,
+    });
+  });
+
+  test('the engine version comes from pubspec.lock', () {
+    final lock = File(p.join(tmp.path, 'pubspec.lock'))
+      ..writeAsStringSync('''
+packages:
+  other:
+    description:
+      resolved-ref: "zzz"
+  otzaria_search:
+    dependency: "direct main"
+    description:
+      path: otzaria
+      ref: "f77b"
+      resolved-ref: "f77bf9e9"
+      url: "https://github.com/Otzaria/SeforimSearchEngine"
+    source: git
+''');
+    expect(
+      ReleaseIndexBuilderCli.engineVersionFromLock(lock.path),
+      'otzaria_search@f77bf9e9',
+    );
+    expect(
+      ReleaseIndexBuilderCli.engineVersionFromLock(p.join(tmp.path, 'none')),
+      isNull,
+    );
+  });
+
+  test('--engine-version reaches the build', () async {
+    ReleaseIndexBuilderConfig? seen;
+    await ReleaseIndexBuilderCli.run(
+      ['--library=a', '--index=b', '--data=c', '--engine-version', 'x@1'],
+      out: out,
+      err: err,
+      build: (config, log) async => seen = config,
+    );
+    expect(seen!.engineVersion, 'x@1');
+  });
+
+  test('with lines of parts the notes books feed no lines', () {
+    final notes = noteIdBase + 1;
+    final c = ReleaseIndexBuilderCli.catalogueLines(
+      [1, notes, 2],
+      {1: 10, notes: 7, 2: 5},
+      textParts: true,
+    );
+    expect(c.books, 2);
+    expect(c.lines, 15);
+    expect(
+      ReleaseIndexBuilderCli.catalogueLines(
+        [1, notes, 2],
+        {1: 10, notes: 7, 2: 5},
+        textParts: false,
+      ).lines,
+      22,
+    );
   });
 
   test('an empty library index is rejected', () {

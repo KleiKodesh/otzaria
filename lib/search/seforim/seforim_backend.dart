@@ -23,6 +23,7 @@ import 'package:otzaria/models/book_source.dart';
 import 'package:otzaria/models/books.dart';
 import 'package:otzaria/search/book_facet.dart';
 import 'package:otzaria/search/utils/facet_helper.dart';
+import 'package:otzaria/utils/file/disk_free_space.dart';
 import 'package:path/path.dart' as p;
 import 'package:otzaria_search/seforim_db.dart';
 import 'package:otzaria_search/otzaria_search.dart'
@@ -148,10 +149,18 @@ class BookCatalog {
   }
 
   /// Maps the user index's documents to the app's books by key.
+  /// Interim: the user index stores keys through normalizeUserPath, which
+  /// drops a POSIX path's leading '/' (a personal PDF found no book on
+  /// macOS / Linux): keys are matched the same way.
   void attachUserDocuments(List<UserDocumentInfo> docs) {
     byUserBookId.clear();
+    final byNormalKey = {
+      for (final e in byKey.entries) normalizeUserPath(e.key): e.value,
+    };
     for (final d in docs) {
-      if (byKey[d.key] case final b?) byUserBookId[d.bookId] = b;
+      if (byKey[d.key] ?? byNormalKey[normalizeUserPath(d.key)] case final b?) {
+        byUserBookId[d.bookId] = b;
+      }
     }
   }
 
@@ -161,6 +170,13 @@ class BookCatalog {
       byUserBookId[bookId] ??
       byId[isVirtualId(bookId) ? bookId - noteIdBase : bookId];
 
+  /// A dimension facet's kind: `/author`, `/era` or `/base`.
+  @visibleForTesting
+  static String dimensionKindOf(String facet) {
+    final at = facet.indexOf('/', 1);
+    return at < 0 ? facet : facet.substring(0, at);
+  }
+
   static bool _under(String facet, String filter) {
     if (filter == '/' || filter.isEmpty) return true;
     final f = filter.endsWith('/')
@@ -168,6 +184,15 @@ class BookCatalog {
         : filter;
     return facet == f || facet.startsWith('$f/');
   }
+
+  /// The engine book ids of the app's book [keys] (a library book with its
+  /// notes book; a user document by its user-index id).
+  List<int> booksOfKeys(Set<String> keys) => [
+    for (final e in byId.entries)
+      if (keys.contains(e.value.key)) ...[e.key, noteIdBase + e.key],
+    for (final e in byUserBookId.entries)
+      if (keys.contains(e.value.key)) e.key,
+  ];
 
   /// The engine book filter for the app's facets: null = every book. The
   /// category facets are OR-ed; dimension facets (author / era / base)
@@ -180,6 +205,10 @@ class BookCatalog {
     final cats = FacetHelper.categoryFacetsOf(facets);
     final dims = FacetHelper.dimensionFacetsOf(facets);
     final skip = hiddenBookIds(hidden);
+    final dimsByKind = <String, List<String>>{};
+    for (final d in dims) {
+      (dimsByKind[dimensionKindOf(d)] ??= []).add(d);
+    }
     final all =
         dims.isEmpty &&
         (cats.isEmpty || cats.any((c) => c == '/' || c.isEmpty));
@@ -193,7 +222,11 @@ class BookCatalog {
             (c) =>
                 f.any((x) => !FacetHelper.isDimensionFacet(x) && _under(x, c)),
           );
-      final dimOk = dims.isEmpty || dims.any((d) => f.any((x) => _under(x, d)));
+      // each dimension (author / era / base) narrows the books; values of
+      // one dimension are OR-ed (an era and an author: books of both)
+      final dimOk = dimsByKind.values.every(
+        (ds) => ds.any((d) => f.any((x) => _under(x, d))),
+      );
       return catOk && dimOk;
     }
 
@@ -234,6 +267,12 @@ List<int> _bookLineEnds(String dbPath) {
     db.close();
   }
 }
+
+/// [_bookLineEnds] of [dbPath] as an isolate task. Made here, outside the
+/// backend: a closure made in a backend method captures the backend, which
+/// cannot be sent to an isolate (the books-done progress never showed).
+List<int> Function() _bookLineEndsOf(String dbPath) =>
+    () => _bookLineEnds(dbPath);
 
 /// How many of [ends] lie at or before [position].
 int _booksBefore(List<int> ends, int position) {
@@ -358,20 +397,7 @@ class SeforimBackend {
   /// other file, so a custom index folder that holds other things is safe.
   @visibleForTesting
   static Future<void> removeForeignIndex(String root) async {
-    final dir = Directory(root);
-    if (!File(p.join(root, 'meta.json')).existsSync() ||
-        !File(p.join(root, '.managed.json')).existsSync()) {
-      return;
-    }
-    final tantivyFile = RegExp(
-      r'^([0-9a-f]{32}(\.[0-9]+)?\.(idx|pos|term|store|fast|fieldnorm|del)'
-      r'|meta\.json|\.managed\.json|\.tantivy-[a-z-]+\.lock'
-      r'|otzaria_index_meta\.json|\.otzaria_prebuilt_index)$',
-    );
-    for (final entry in dir.listSync(followLinks: false)) {
-      if (entry is! File || !tantivyFile.hasMatch(p.basename(entry.path))) {
-        continue;
-      }
+    for (final entry in _foreignIndexFiles(root)) {
       try {
         await entry.delete();
       } catch (e) {
@@ -381,6 +407,45 @@ class SeforimBackend {
       }
     }
   }
+
+  static final _tantivyFile = RegExp(
+    r'^([0-9a-f]{32}(\.[0-9]+)?\.(idx|pos|term|store|fast|fieldnorm|del)'
+    r'|meta\.json|\.managed\.json|\.tantivy-[a-z-]+\.lock'
+    r'|otzaria_index_meta\.json|\.otzaria_prebuilt_index)$',
+  );
+
+  /// The old index's own files at [root] (none when there is no old index).
+  static List<File> _foreignIndexFiles(String root) {
+    if (!File(p.join(root, 'meta.json')).existsSync() ||
+        !File(p.join(root, '.managed.json')).existsSync()) {
+      return const [];
+    }
+    return [
+      for (final e in Directory(root).listSync(followLinks: false))
+        if (e is File && _tantivyFile.hasMatch(p.basename(e.path))) e,
+    ];
+  }
+
+  /// The old index's size at [root] in bytes (0: none).
+  @visibleForTesting
+  static int foreignIndexBytes(String root) {
+    var n = 0;
+    for (final f in _foreignIndexFiles(root)) {
+      try {
+        n += f.lengthSync();
+      } catch (_) {}
+    }
+    return n;
+  }
+
+  /// Whether the old index must go before our build: the disk has no room
+  /// for a new index of about its size (with a quarter to spare) beside it.
+  /// Unknown free space ([freeBytes] < 0) keeps it until our index is built.
+  @visibleForTesting
+  static bool removeForeignIndexFirst({
+    required int foreignBytes,
+    required int freeBytes,
+  }) => freeBytes >= 0 && freeBytes < foreignBytes + foreignBytes ~/ 4;
 
   /// The user's economy indexing choice (TantivyDataProvider sets it): the
   /// user index writer then runs one thread at background priority.
@@ -434,37 +499,12 @@ class SeforimBackend {
     unawaited(_reopenAfterDbChange(closeFirst: true));
   }
 
-  /// seforim.db is closed for an external write: nothing may open it.
-  bool _held = false;
-
   /// Deletes every user document (the index's clear); the next open makes
   /// an empty user index.
   Future<void> clearUserIndex() async {
     await close();
     final d = Directory(await userIndexDir());
     if (d.existsSync()) await d.delete(recursive: true);
-  }
-
-  /// The app is about to close / replace seforim.db (library update, import,
-  /// exit): release the engine and the app connection it reads.
-  Future<void> holdForExternalWrite() {
-    _held = true;
-    _openBeforeHold |= _opening != null;
-    return close();
-  }
-
-  /// Whether the library was open (in use) when the hold began.
-  bool _openBeforeHold = false;
-
-  /// seforim.db is open again: when the library was open before the hold, update the
-  /// library index (per-book by contentHash + background merge) and reopen.
-  /// [reopened] false: the app keeps the DB closed (a failed replace).
-  void releaseExternalWriteHold({required bool reopened}) {
-    _held = false;
-    final wasOpen = _openBeforeHold;
-    _openBeforeHold = false;
-    if (!reopened || !wasOpen) return;
-    unawaited(_reopenAfterDbChange());
   }
 
   /// Reopens after the app wrote seforim.db (per-book update).
@@ -560,37 +600,66 @@ class SeforimBackend {
     }
 
     try {
-      if (_held) throw StateError('seforim.db is held for an external write');
       final dbPath = DatabaseConstants.getDatabasePath();
       if (!File(dbPath).existsSync()) throw StateError('seforim.db not found');
       await _migrateLegacyIndexes();
-      await removeForeignIndex(await AppPaths.getIndexPath());
+      // original Otzaria's index stays until ours is built (going back to
+      // that version keeps working if this build cannot finish), unless the
+      // disk has no room for both: then it goes first
+      final root = await AppPaths.getIndexPath();
+      final foreign = foreignIndexBytes(root);
+      var foreignLeft = foreign > 0;
+      if (foreignLeft &&
+          removeForeignIndexFirst(
+            foreignBytes: foreign,
+            freeBytes: (await getDiskSpaceInfo(root)).freeBytes,
+          )) {
+        await removeForeignIndex(root);
+        foreignLeft = false;
+      }
       final dir = await indexDir();
       // the engine reports nothing while it prepares the build
       progress.value = const IndexBuildProgress(IndexBuildStage.indexing, 0, 0);
       List<int>? bookEnds;
       Future<void>? readingBookEnds;
-      await for (final p in SeforimLibrary.buildOrUpdateIndex(
-        appSeforimOpener(dbPath),
-        dir,
-        options: indexOptions,
-      )) {
-        progress.value = p;
-        if (p.stage == IndexBuildStage.indexing && p.total > 0) {
-          readingBookEnds ??= Isolate.run(() => _bookLineEnds(dbPath))
-              .then<void>((ends) => bookEnds = ends)
-              .catchError((Object e) => debugPrint('seforim: book bounds: $e'));
-          final ends = bookEnds;
-          if (ends != null) {
-            bookProgress.value = (
-              done: _booksBefore(ends, p.done),
-              total: ends.length,
-            );
+      // one build at a time: a closed open's build ends (cancelled) first
+      while (_build != null) {
+        await _build!.ended.future;
+      }
+      check();
+      final build = _build = (
+        cancel: Completer<void>(),
+        ended: Completer<void>(),
+      );
+      try {
+        await for (final p in SeforimLibrary.buildOrUpdateIndex(
+          appSeforimOpener(dbPath),
+          dir,
+          options: indexOptions,
+          cancel: build.cancel.future,
+        )) {
+          progress.value = p;
+          if (p.stage == IndexBuildStage.indexing && p.total > 0) {
+            readingBookEnds ??= Isolate.run(_bookLineEndsOf(dbPath))
+                .then<void>((ends) => bookEnds = ends)
+                .catchError(
+                  (Object e) => debugPrint('seforim: book bounds: $e'),
+                );
+            final ends = bookEnds;
+            if (ends != null) {
+              bookProgress.value = (
+                done: _booksBefore(ends, p.done),
+                total: ends.length,
+              );
+            }
+          }
+          if (p.stage == IndexBuildStage.indexing && p.done % 500000 < 1000) {
+            debugPrint('seforim index: $p');
           }
         }
-        if (p.stage == IndexBuildStage.indexing && p.done % 500000 < 1000) {
-          debugPrint('seforim index: $p');
-        }
+      } finally {
+        _build = null;
+        build.ended.complete();
       }
       progress.value = null;
       bookProgress.value = null;
@@ -616,13 +685,23 @@ class SeforimBackend {
       // the user index is opened here (not through open()) to learn whether
       // the engine recreated it from an older layout: its documents are then
       // gone and the next indexing run must feed them again
+      // a bad user index never disables library search: a damaged one is
+      // created fresh (its documents are fed again); while another program
+      // holds it, or when even that fails, the library opens without it
       try {
         if (await lib.openUserIndex(userDir, create: fresh)) {
           _userIndexRebuilt = true;
         }
-      } catch (_) {
-        await lib.close();
-        rethrow;
+      } catch (e) {
+        debugPrint('seforim: the user index did not open: $e');
+        if (!isEngineBusy(e)) {
+          try {
+            await lib.openUserIndex(userDir, create: true);
+            _userIndexRebuilt = true;
+          } catch (e) {
+            debugPrint('seforim: the user index could not be recreated: $e');
+          }
+        }
       }
       final BookCatalog catalog;
       try {
@@ -640,6 +719,7 @@ class SeforimBackend {
         check();
       }
       _catalog = catalog;
+      if (foreignLeft) await removeForeignIndex(root);
       return (lib, catalog);
     } catch (_) {
       progress.value = null;
@@ -723,11 +803,23 @@ class SeforimBackend {
     if (ready != null) await ready.$1.worker.releaseMemory();
   }
 
+  /// The running index build / update: [close] cancels it and waits for its
+  /// end (it reads seforim.db, which the caller may be about to replace).
+  ({Completer<void> cancel, Completer<void> ended})? _build;
+
   /// Closes the engine (a DB change: the next search updates and reopens).
+  /// A running index build or update is cancelled and waited for, so a
+  /// library update never races it (LockBusy on the next open, or a build of
+  /// the old database stamped as current).
   Future<void> close() async {
     final o = _opening;
     _opening = null;
     _openEpoch++;
+    final build = _build;
+    if (build != null) {
+      if (!build.cancel.isCompleted) build.cancel.complete();
+      await build.ended.future;
+    }
     if (o == null) return;
     // an open still running closes its own result (never waited for here:
     // it may be building the index, or waiting for seforim.db to reopen)
@@ -744,9 +836,16 @@ class SeforimBackend {
   Future<(SeforimLibrary, BookCatalog)> _start() {
     final f = _open();
     _opening = f;
-    f.then<void>((v) {
-      _ready[f] = v;
-    }, onError: (Object _) {});
+    f.then<void>(
+      (v) {
+        _ready[f] = v;
+      },
+      // an open that threw before its first await cleared nothing (it ran
+      // before this assignment): a failed open is never kept
+      onError: (Object _) {
+        if (identical(_opening, f)) _opening = null;
+      },
+    );
     return f;
   }
 }

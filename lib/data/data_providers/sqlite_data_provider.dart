@@ -230,8 +230,9 @@ class SqliteDataProvider {
     // אחרי החלפת ספרייה החסימה נבדקת מחדש רק בפתיחה הבאה.
     _unsupportedDbSchemaVersion = null;
     if (_isInitialized) {
-      // seforim-engine branch: the seforim backend reads this connection
-      await SeforimBackend.instance.holdForExternalWrite();
+      // the seforim backend reads this connection: closed (a running index
+      // build or update is cancelled); the next search reopens it
+      await SeforimBackend.instance.close();
       _repository.database.retire(reason: const DbReadWorkerSuspended());
       _isInitialized = false;
       _repositoryChanges.value = null;

@@ -142,4 +142,24 @@ void main() {
       },
     );
   });
+
+  test('the old index size counts only its own files', () {
+    expect(SeforimBackend.foreignIndexBytes(root.path), 0);
+    file('meta.json', '{}');
+    file('.managed.json', '[]');
+    file('$seg.idx', 'x' * 100);
+    file('notes.txt', 'y' * 1000);
+    expect(SeforimBackend.foreignIndexBytes(root.path), 100 + 2 + 2);
+  });
+
+  test('the old index goes first only when both do not fit', () {
+    bool first(int free) => SeforimBackend.removeForeignIndexFirst(
+      foreignBytes: 1000,
+      freeBytes: free,
+    );
+    expect(first(10000), isFalse);
+    expect(first(1250), isFalse);
+    expect(first(1249), isTrue);
+    expect(first(-1), isFalse);
+  });
 }

@@ -19,8 +19,6 @@ import 'package:otzaria/search/models/search_result_pages.dart';
 import 'package:otzaria/core/error_log_file.dart';
 import 'package:otzaria/core/ui_snack.dart';
 import 'package:otzaria/core/messages/library_messages.dart';
-import 'package:otzaria/search/seforim/request_translation.dart'
-    show LineRegexInLibrarySearch;
 import 'package:otzaria/data/data_providers/tantivy_data_provider.dart';
 import 'package:otzaria/data/repository/data_repository.dart';
 import 'package:otzaria/library/models/library.dart';
@@ -562,19 +560,6 @@ class SearchBloc extends Bloc<SearchEvent, SearchState> {
             isCounting: false,
             facetCountsPending: false,
             isSlowSearch: false,
-          ),
-        );
-        return;
-      }
-      if (e is LineRegexInLibrarySearch) {
-        UiSnack.showError(LibraryMessages.lineRegexOnlyInBook);
-        emit(
-          state.copyWith(
-            results: [],
-            totalResults: 0,
-            totalGroups: null,
-            isLoading: false,
-            isCounting: false,
           ),
         );
         return;

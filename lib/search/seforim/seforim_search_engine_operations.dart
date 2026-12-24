@@ -68,6 +68,23 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
   /// 0..2 (Otzaria's `_fuzzyDistance`, kMaxFuzzyDistance = 2).
   static int fuzzyDistanceOf(int distance) => distance.clamp(0, 2).toInt();
 
+  /// Otzaria 7.6.2 continues a match onto the next line
+  /// (continuesToNextLine), except in fuzzy search, any order, vocalized
+  /// search and the paragraph / section scopes (Y-PLONI, issue 53).
+  /// Interim: the engine's Otzaria profile takes this rule over.
+  static bool crossLineFor(SearchEngineRequest r, tr.SearchMode mode) {
+    if (mode == tr.SearchMode.fuzzy) return false;
+    if (r.anyOrder || r.matchNikud || r.matchTaamim) return false;
+    for (final o in r.searchOptions.values) {
+      if (o[tr.OtzariaOption.nikud] == true ||
+          o[tr.OtzariaOption.teamim] == true) {
+        return false;
+      }
+    }
+    return mode != tr.SearchMode.advanced ||
+        r.scope == SearchScope.wordDistance;
+  }
+
   se.SearchOptions options(SearchEngineRequest r, {bool forceExact = false}) {
     final mode = forceExact
         ? tr.SearchMode.exact
@@ -117,20 +134,20 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
           : null,
     );
     final o = t.toOptions();
-    // a line regex runs only inside one book's text: library search stops it
-    if (o.lineRegex != null) throw tr.LineRegexInLibrarySearch(r.query);
     // the positive scope: the whole line, or the whole section
     if (mode == tr.SearchMode.advanced && r.scope != SearchScope.wordDistance) {
       o.proximity = null;
       o.sameSection = r.scope == SearchScope.sameSection;
     }
     // hidden library books stay out of the search (Otzaria drops them from its index)
-    o.books = _catalog.booksFor(
-      r.facets,
-      hidden: const HiddenLibraryStore().load(),
-    );
-    // Otzaria's engine continues a match onto the next line (continuesToNextLine)
-    o.crossLine = true;
+    // an in-book search: that book only (its lines filtered on the host)
+    o.books = r.lineRanges != null
+        ? _catalog.booksOfKeys({for (final x in r.lineRanges!) x.filePath})
+        : _catalog.booksFor(
+            r.facets,
+            hidden: const HiddenLibraryStore().load(),
+          );
+    o.crossLine = crossLineFor(r, mode);
     switch (r.order) {
       case ResultsOrder.relevance:
         o.order = se.ResultsOrder.relevance;
@@ -328,13 +345,18 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
   }) async* {
     final token = _token(r);
     final o = options(r, forceExact: forceExact);
+    // an in-book range: the hits outside it are dropped here, so the limit
+    // counts the kept hits (the engine's limit came before the filter)
+    final ranges = r.lineRanges;
+    var left = ranges == null || r.limit <= 0 ? -1 : r.limit;
+    var skip = ranges == null ? 0 : r.offset;
     try {
       await for (final page in _lib.search(
         o,
         cancel: token,
         pageSize: chunkSize <= 0 ? 50 : chunkSize,
-        offset: r.offset,
-        limit: r.limit,
+        offset: ranges == null ? r.offset : 0,
+        limit: ranges == null ? r.limit : 0,
         withCounts: withCounts,
         matchMode: tr.isRegexSearch(o)
             ? se.SnippetMatchMode.allMatches
@@ -349,8 +371,7 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
         SeforimHighlight.addTerms(r.query, page.terms);
         final c = page.counts;
         // an in-book search of a section: the book's hits inside its lines
-        final ranges = r.lineRanges;
-        final hits = ranges == null
+        var hits = ranges == null
             ? page.results
             : [
                 for (final h in page.results)
@@ -362,14 +383,25 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
                   ))
                     h,
               ];
+        if (skip > 0) {
+          final n = skip < hits.length ? skip : hits.length;
+          hits = hits.sublist(n);
+          skip -= n;
+        }
+        if (left >= 0 && hits.length > left) hits = hits.sublist(0, left);
         if (hits.isNotEmpty) {
           yield (
             SearchStreamUpdate(
               results: [for (final h in hits) await _result(h)],
-              truncated: false,
+              truncated: page.truncated,
             ),
             hits,
           );
+        }
+        if (left > 0) {
+          left -= hits.length;
+          // the totals still come at the end when they were asked for
+          if (left == 0 && !withCounts) return;
         }
         if (c != null) {
           yield (
@@ -377,7 +409,7 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
               totalCount: c.total,
               bookCounts: _bookCounts(c),
               results: const [],
-              truncated: false,
+              truncated: page.truncated,
               groupCount: page.groupCount,
             ),
             const <sdb.SearchHit>[],
@@ -494,6 +526,21 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
   @override
   Future<List<SearchResult>> searchFuzzy(SearchEngineRequest request) =>
       _list(request);
+
+  /// The in-book smart search (Otzaria 7.6.2's searchSmartLexical: the
+  /// lexical fuzzy query, its magic dictionary's forms with the fuzzy
+  /// words): the profile's fuzzy mode, which takes the magic dictionary
+  /// (the in-book call sends fuzzy).
+  @override
+  Future<List<SearchResult>> searchSmartLexical(
+    SearchEngineRequest request,
+  ) async {
+    final results = await _list(request);
+    if (request.offset == 0 && results.isNotEmpty) {
+      primeSmartHighlightPattern(request);
+    }
+    return results;
+  }
 
   /// Literal phrase in the given books (the in-book exact search).
   @override

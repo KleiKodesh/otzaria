@@ -26,10 +26,16 @@ class ReleaseIndexBuilderConfig {
   final String indexPath;
   final String dataPath;
 
+  /// The search engine's version for otzaria_index_meta.json
+  /// (`otzaria_search@<pinned commit>`, as the release provenance's
+  /// searchEngineVersion); null: read from pubspec.lock in the working folder.
+  final String? engineVersion;
+
   const ReleaseIndexBuilderConfig({
     required this.libraryPath,
     required this.indexPath,
     required this.dataPath,
+    this.engineVersion,
   });
 }
 
@@ -79,6 +85,7 @@ class ReleaseIndexBuilderCli {
     String? libraryPath;
     String? indexPath;
     String? dataPath;
+    String? engineVersion;
 
     for (var i = 0; i < args.length; i++) {
       final argument = args[i];
@@ -87,7 +94,8 @@ class ReleaseIndexBuilderCli {
       String? value;
       if (argument == '--library' ||
           argument == '--index' ||
-          argument == '--data') {
+          argument == '--data' ||
+          argument == '--engine-version') {
         if (i + 1 >= args.length) {
           err.writeln('שגיאה: ל-$argument חסר נתיב.');
           printUsage(err);
@@ -102,6 +110,10 @@ class ReleaseIndexBuilderCli {
         indexPath = value;
       } else if (argument == '--data') {
         dataPath = value;
+      } else if (argument == '--engine-version') {
+        engineVersion = value;
+      } else if (argument.startsWith('--engine-version=')) {
+        engineVersion = argument.substring('--engine-version='.length);
       } else if (argument.startsWith('--library=')) {
         libraryPath = argument.substring('--library='.length);
       } else if (argument.startsWith('--index=')) {
@@ -125,6 +137,7 @@ class ReleaseIndexBuilderCli {
       libraryPath: p.absolute(libraryPath!),
       indexPath: p.absolute(indexPath!),
       dataPath: p.absolute(dataPath!),
+      engineVersion: engineVersion,
     );
   }
 
@@ -201,17 +214,64 @@ class ReleaseIndexBuilderCli {
     final libraryIndex = await SeforimBackend.indexDir();
     verifyReleaseIndex(libraryIndex);
     verifyIndexComplete(libraryIndex, database.path, log);
-    writeIndexMeta(config.indexPath);
+    final engine =
+        config.engineVersion ?? engineVersionFromLock('pubspec.lock');
+    if (engine == null) {
+      log(
+        'אזהרה: גרסת המנוע לא ידועה (--engine-version); engine_version לא נכתב',
+      );
+    }
+    writeIndexMeta(config.indexPath, engineVersion: engine);
   }
+
+  /// `otzaria_search@<resolved-ref>` from a pubspec.lock (the release
+  /// provenance's searchEngineVersion); null when it is missing.
+  @visibleForTesting
+  static String? engineVersionFromLock(String path) {
+    final f = File(path);
+    if (!f.existsSync()) return null;
+    var inPackage = false;
+    for (final line in f.readAsLinesSync()) {
+      if (line.trim() == 'otzaria_search:' &&
+          line.startsWith('  ') &&
+          !line.startsWith('   ')) {
+        inPackage = true;
+      } else if (inPackage &&
+          line.startsWith('  ') &&
+          !line.startsWith('   ')) {
+        return null;
+      } else if (inPackage && line.trim().startsWith('resolved-ref:')) {
+        final ref = line.split(':').last.trim().replaceAll('"', '');
+        return ref.isEmpty ? null : 'otzaria_search@$ref';
+      }
+    }
+    return null;
+  }
+
+  /// seforim_semantic::LINE_TEXT_VERSION (SeforimSemanticSearch
+  /// crates/api/src/engine.rs): how lines are cut and cleaned. The vector
+  /// build checks that the index and the set agree on it.
+  static const lineTextVersion = 4;
 
   /// The file the release pipeline reads to tell whether this build's engine
   /// opens the shipped index (tool/release/fetch_prebuilt_library_index.sh).
   static const indexMetaFileName = 'otzaria_index_meta.json';
 
   @visibleForTesting
-  static void writeIndexMeta(String indexPath) {
+  static void writeIndexMeta(String indexPath, {String? engineVersion}) {
+    const o = SeforimBackend.indexOptions;
     File(p.join(indexPath, indexMetaFileName)).writeAsStringSync(
-      jsonEncode({'format': indexFormat, 'schema_version': indexSchemaVersion}),
+      jsonEncode({
+        'format': indexFormat,
+        'schema_version': indexSchemaVersion,
+        'engine_version': ?engineVersion,
+        'options': {
+          'positions': o.positions,
+          'keepMarks': o.keepMarks,
+          'textParts': o.textParts,
+        },
+        'line_text_version': lineTextVersion,
+      }),
     );
   }
 
@@ -238,16 +298,18 @@ class ReleaseIndexBuilderCli {
     void Function(String message) log,
   ) {
     final db = appSeforimOpener(databasePath)();
-    final int books;
-    final int expected;
+    final ({int books, int lines}) catalogue;
     try {
-      final order = db.catalogBookOrder();
-      final counts = db.bookLineCounts();
-      books = order.length;
-      expected = order.fold<int>(0, (sum, b) => sum + (counts[b] ?? 0));
+      catalogue = catalogueLines(
+        db.catalogBookOrder(),
+        db.bookLineCounts(),
+        textParts: SeforimBackend.indexOptions.textParts,
+      );
     } finally {
       db.close();
     }
+    final books = catalogue.books, expected = catalogue.lines;
+    log('נמצאו $books ספרים');
     final index = SeforimIndex.open(libraryIndexPath);
     final IndexInfo info;
     try {
@@ -263,6 +325,23 @@ class ReleaseIndexBuilderCli {
       indexed: info.numLines,
       payload: info.payload,
     );
+  }
+
+  /// The catalogue's books and the lines the build feeds: with lines of
+  /// parts a book's notes are parts of its lines, so its notes book feeds
+  /// none (Y-PLONI, issue 53: the footnotes were counted as lines).
+  @visibleForTesting
+  static ({int books, int lines}) catalogueLines(
+    List<int> order,
+    Map<int, int> counts, {
+    required bool textParts,
+  }) {
+    var books = 0, lines = 0;
+    for (final b in order) {
+      if (!isVirtualId(b)) books++;
+      if (feedsBook(b, textParts)) lines += counts[b] ?? 0;
+    }
+    return (books: books, lines: lines);
   }
 
   @visibleForTesting
@@ -290,7 +369,8 @@ class ReleaseIndexBuilderCli {
   static void printUsage(StringSink out) {
     out.writeln(
       'שימוש: otzaria build-release-index '
-      '--library <dir> --index <dir> --data <dir>\n'
+      '--library <dir> --index <dir> --data <dir> '
+      '[--engine-version otzaria_search@<commit>]\n'
       '\n'
       'בונה אינדקס חיפוש להפצה מתוך seforim.db שבתיקיית הספרייה.',
     );

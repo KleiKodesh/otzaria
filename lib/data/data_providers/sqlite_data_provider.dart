@@ -231,7 +231,10 @@ class SqliteDataProvider {
     _unsupportedDbSchemaVersion = null;
     if (_isInitialized) {
       // the seforim backend reads this connection: closed (a running index
-      // build or update is cancelled); the next search reopens it
+      // build or update is cancelled); the next search reopens it. Only an
+      // external write session holds it (closeForExternalWrite /
+      // reopenAfterExternalWrite): a hold here was never released (a library
+      // replace left search dead until restart)
       await SeforimBackend.instance.close();
       _repository.database.retire(reason: const DbReadWorkerSuspended());
       _isInitialized = false;

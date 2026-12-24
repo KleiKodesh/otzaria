@@ -499,12 +499,38 @@ class SeforimBackend {
     unawaited(_reopenAfterDbChange(closeFirst: true));
   }
 
+  /// seforim.db is closed for an external write: nothing may open it.
+  bool _held = false;
+
   /// Deletes every user document (the index's clear); the next open makes
   /// an empty user index.
   Future<void> clearUserIndex() async {
     await close();
     final d = Directory(await userIndexDir());
     if (d.existsSync()) await d.delete(recursive: true);
+  }
+
+  /// An external write session (closeForExternalWrite) is about to write
+  /// seforim.db: release the engine and the app connection it reads, and
+  /// open nothing until [releaseExternalWriteHold].
+  Future<void> holdForExternalWrite() {
+    _held = true;
+    _openBeforeHold |= _opening != null;
+    return close();
+  }
+
+  /// Whether the library was open (in use) when the hold began.
+  bool _openBeforeHold = false;
+
+  /// seforim.db is open again: when the library was open before the hold, update the
+  /// library index (per-book by contentHash + background merge) and reopen.
+  /// [reopened] false: the app keeps the DB closed (a failed replace).
+  void releaseExternalWriteHold({required bool reopened}) {
+    _held = false;
+    final wasOpen = _openBeforeHold;
+    _openBeforeHold = false;
+    if (!reopened || !wasOpen) return;
+    unawaited(_reopenAfterDbChange());
   }
 
   /// Reopens after the app wrote seforim.db (per-book update).
@@ -600,6 +626,7 @@ class SeforimBackend {
     }
 
     try {
+      if (_held) throw StateError('seforim.db is held for an external write');
       final dbPath = DatabaseConstants.getDatabasePath();
       if (!File(dbPath).existsSync()) throw StateError('seforim.db not found');
       await _migrateLegacyIndexes();

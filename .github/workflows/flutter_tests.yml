@@ -2,6 +2,10 @@ name: Flutter Tests
 
 on:
   workflow_dispatch:
+    inputs:
+      keyed_install_tag:
+        description: Library tag of a published keyed vector set to install for real (e.g. v44-20261218123905; empty = skip)
+        default: ''
   pull_request:
     branches:
       - main
@@ -1103,6 +1107,64 @@ jobs:
 
       - name: Keyed semantic backend against the test set
         run: flutter test test/semantic_search/engine/keyed_semantic_backend_test.dart -r expanded
+
+  # The app's own update path installs Otzaria's published keyed vector set
+  # over the network (SemanticSearchRepository -> SemanticUpdate.start through
+  # the app's HTTP stack, the catalogue answered from this commit's
+  # assets/semantic/catalog.json). About 2.9 GB: only when dispatched with
+  # keyed_install_tag.
+  keyed_semantic_install:
+    name: Keyed semantic set, real install
+    if: github.event_name == 'workflow_dispatch' && inputs.keyed_install_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7.0.1
+
+      - name: Disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+          df -h "$RUNNER_TEMP" | tail -1
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: 3.50.1
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Search engine from source (pinned commit)
+        uses: ./.github/actions/seforim-engine-from-source
+
+      # The engine's native library from pub's checkout of the pinned engine
+      # commit (the test loads it directly).
+      - name: Native library
+        shell: bash
+        run: |
+          set -euo pipefail
+          uri=$(perl -0ne 'print $1 if /"name":\s*"otzaria_search",\s*"rootUri":\s*"([^"]+)"/' .dart_tool/package_config.json)
+          repo=$(git -C "${uri#file://}" rev-parse --show-toplevel)
+          cd "$repo"
+          export OTZARIA_FAISS_DIR="$(dev/faiss-prebuilt/fetch_prebuilt.sh)"
+          cargo build --release --locked -p seforim-engine --no-default-features --features semantic-test,faiss --target-dir "$RUNNER_TEMP/sss" 2>&1 | tail -3
+          echo "SEFORIM_SEARCH_NATIVE=$RUNNER_TEMP/sss/release/libseforim_search_native.so" >> "$GITHUB_ENV"
+
+      - name: Generate settings search index
+        run: dart run tool/generate_search_index.dart
+
+      - name: Generate settings translation catalog
+        run: dart run tool/generate_settings_l10n.dart
+
+      - name: Real install through the app's update path
+        env:
+          KEYED_LIBRARY_TAG: ${{ inputs.keyed_install_tag }}
+          KEYED_VECTORS_ROOT: ${{ runner.temp }}/keyed-root
+        run: |
+          flutter test test/semantic_search/repository/keyed_update_network_test.dart -r expanded
+          du -sh "$KEYED_VECTORS_ROOT/vectors" || true
+          ls -la "$KEYED_VECTORS_ROOT/vectors" || true
 
   ci_result:
     name: CI result

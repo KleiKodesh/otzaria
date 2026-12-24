@@ -23,6 +23,15 @@ class SemanticCatalogClient {
   final Future<String> Function() _bundledCatalog;
   Future<String> bundled() => _bundledCatalog();
 
+  /// The address of this build's catalogue ([fetch] reads it): the build
+  /// commit's file in Otzaria/otzaria. The engine's update reads the
+  /// catalogue there (a mirror drive answers it); a build with no commit
+  /// names `dev`, which only the app itself answers (from [bundled]).
+  String get catalogUrl => Uri.https(
+    'raw.githubusercontent.com',
+    '/Otzaria/otzaria/${RegExp(r'^[0-9a-f]{12,40}$').hasMatch(revision) ? revision : 'dev'}/$_catalogAsset',
+  ).toString();
+
   Future<String> fetch() async {
     // בלי קומיט בנייה משתמשים בנכס המצורף, שגם הוא שייך בדיוק לגרסה הזאת.
     if (revision.isEmpty) return _bundledCatalog();
@@ -210,8 +219,13 @@ class SemanticCatalogStore {
       final entry = raw as Map<String, dynamic>;
       final id = entry['id'] as String;
       final existing = history[id];
+      // Where a profile's vectors are published may move (a new set format
+      // under a new release prefix); the model itself stays immutable.
       if (existing != null &&
-          !const DeepCollectionEquality().equals(existing, entry)) {
+          !const DeepCollectionEquality().equals(
+            _immutablePart(existing),
+            _immutablePart(entry),
+          )) {
         throw const FormatException('A catalogue profile ID is immutable');
       }
       history[id] = entry;
@@ -225,6 +239,11 @@ class SemanticCatalogStore {
       }
     }
   }
+
+  /// A profile entry without `vectorReleasePrefix`: what must never change
+  /// under one profile id.
+  static Map<String, dynamic> _immutablePart(Map<String, dynamic> entry) =>
+      Map.of(entry)..remove('vectorReleasePrefix');
 
   void _index() {
     _profiles

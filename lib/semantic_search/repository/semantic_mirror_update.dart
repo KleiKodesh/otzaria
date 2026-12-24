@@ -84,6 +84,35 @@ extension SemanticMirrorUpdate on SemanticSearchRepository {
     return job;
   }
 
+  /// The catalogue publishes keyed sets: a drive updates them through the
+  /// engine's update ([mirrorKeyedOffer], [updateVectorsFromMirror]).
+  Future<bool> usesKeyedVectors() async {
+    await _loadCatalog();
+    return _keyedCatalog;
+  }
+
+  /// The release tag a drive would install over the keyed set, or `null`.
+  /// Throws [CompanionSourceUnreadable] or [CompanionItemFailed].
+  Future<String?> mirrorKeyedOffer(SemanticMirrorSource source) async {
+    final tag = await _localStep(
+      () async => _mirrorUpdateAllowed()
+          ? await _keyedMirrorOffer(source.mirror.rootPath)
+          : null,
+    );
+    if (tag != null) _requireIdle();
+    return tag;
+  }
+
+  /// The user's settings let a drive update the installed set.
+  bool _mirrorUpdateAllowed() =>
+      _isPlatformSupported() &&
+      _settings.dataEnabled &&
+      // עצירה ידנית של הורדות הסט חלה גם על עדכון מהכונן.
+      !_settings.downloadPaused &&
+      !_moveInProgress &&
+      !_removingData &&
+      _isConsentGranted();
+
   Future<_MirrorTarget?> _mirrorUpdateTarget() async {
     if (!_isPlatformSupported() ||
         !_settings.dataEnabled ||
@@ -232,6 +261,14 @@ extension SemanticMirrorUpdate on SemanticSearchRepository {
     void Function(int received, int? total)? onProgress,
     List<Future<void>> lingering,
   ) async {
+    await _loadCatalog();
+    if (_keyedCatalog) {
+      return _localStep(
+        () async =>
+            _mirrorUpdateAllowed() &&
+            await _performKeyedMirrorJob(source.mirror.rootPath),
+      );
+    }
     final target = await _localStep(_mirrorUpdateTarget);
     if (target == null) return false;
     final release = await _findMirrorVectors(source, target);

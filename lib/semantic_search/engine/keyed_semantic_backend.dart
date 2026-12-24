@@ -22,12 +22,14 @@ import 'package:otzaria/semantic_search/models/semantic_engine_types.dart';
 import 'package:otzaria/semantic_search/models/semantic_failure.dart';
 import 'package:otzaria/semantic_search/models/semantic_plugin_types.dart';
 import 'package:otzaria/semantic_search/models/semantic_search_request.dart';
+import 'package:otzaria/services/data_collection_service.dart';
 import 'package:otzaria_search/async_search.dart' show SearchWorker;
 import 'package:otzaria_search/async_semantic.dart';
 import 'package:otzaria_search/otzaria_search.dart'
     show SearchCancelToken, SearchCancelledException, SearchOptions;
 import 'package:otzaria_search/semantic_search.dart';
-import 'package:otzaria_search/seforim_db.dart' show SeforimSqlDb;
+import 'package:otzaria_search/seforim_db.dart'
+    show LineNotesSource, SeforimSqlDb, rehydrateLineNotes;
 
 /// The one decision between the two semantic backends: true when [dir] holds
 /// a vector set in the engine's format (`keyed`). Anything else, a missing
@@ -41,6 +43,18 @@ Future<bool> isKeyedVectorsDir(String dir) async {
     );
   } catch (_) {
     return false;
+  }
+}
+
+/// The format of the set in [dir] as the engine reads it: `keyed`, `oxv`
+/// (Otzaria's earlier format), `unknown` (damaged or newer), or null when
+/// nothing is installed there (or the engine cannot be loaded).
+Future<String?> vectorsFormatOf(String dir) async {
+  if (dir.isEmpty || !await Directory(dir).exists()) return null;
+  try {
+    return await Isolate.run(() => SemanticEngine.vectorsFormat(dir));
+  } catch (_) {
+    return null;
   }
 }
 
@@ -61,6 +75,14 @@ abstract interface class KeyedSemanticHost {
 
   /// The texts of these lines (absent: unknown).
   Future<Map<int, String>> texts(List<int> lineIds);
+
+  /// The texts of these lines as the vector set embedded them: each
+  /// footnote body put back in its line at its place (Otzaria 7.6.2's line
+  /// text, which the set's windows are cut from), absent: unknown.
+  Future<Map<int, String>> embeddedTexts(List<int> lineIds);
+
+  /// The version of the library the app reads (null: unknown).
+  Future<int?> libraryVersion();
 
   /// The line ids at these (book id, line index) places (absent: unknown).
   Future<Map<(int, int), int>> lineIdsAt(List<(int, int)> places);
@@ -122,6 +144,27 @@ class AppKeyedSemanticHost implements KeyedSemanticHost {
   }
 
   @override
+  Future<Map<int, String>> embeddedTexts(List<int> lineIds) async {
+    if (lineIds.isEmpty) return const {};
+    final (lib, _) = await _b.library();
+    final source = lib.source;
+    final texts = Map.of(await source.lineTexts(lineIds));
+    if (source is LineNotesSource && source.hasNotes) {
+      final notes = await source.lineNoteRows(texts.keys);
+      for (final MapEntry(key: id, value: rows) in notes.entries) {
+        final line = texts[id];
+        if (line == null) continue;
+        texts[id] = rehydrateLineNotes(line, rows) ?? line;
+      }
+    }
+    return texts;
+  }
+
+  @override
+  Future<int?> libraryVersion() async =>
+      int.tryParse(await DataCollectionService().readLibraryVersion());
+
+  @override
   Future<Map<(int, int), int>> lineIdsAt(List<(int, int)> places) async {
     if (places.isEmpty) return const {};
     final (lib, _) = await _b.library();
@@ -180,6 +223,13 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
 
   AsyncSemanticEngine? _engine;
   String? _openDir;
+
+  /// The library version the open set's keys are for.
+  int? _setVersion;
+
+  /// The app library's version, read once per library index generation.
+  int? _libraryVersion;
+  int _libraryVersionGeneration = -1;
   final Map<String, _Session> _sessions = {};
 
   static const _snippetChars = 400;
@@ -362,6 +412,7 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
           onnxRuntime: request.onnxRuntimePath,
         );
         _openDir = request.vectorsDir;
+        _setVersion = (await _engine!.info).libraryVersion;
         return status();
       });
 
@@ -392,6 +443,7 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
     final e = _engine;
     _engine = null;
     _openDir = null;
+    _setVersion = null;
     if (e != null) {
       try {
         await e.close();
@@ -417,6 +469,27 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
         await s.session.close();
       } catch (_) {}
     }
+  }
+
+  /// Why the open set cannot serve the app's library, or null when it can.
+  ///
+  /// A set names a hit by (book, line index) of the library version it was
+  /// built for ([SemanticVectorsSummary.libraryVersion]); in another version
+  /// lines move, and the same place holds another line. Until the engine's
+  /// update brings the set to the app's version, the semantic side is off:
+  /// a wrong line is never shown as a hit.
+  Future<String?> _versionMismatch() async {
+    final set = _setVersion;
+    if (set == null) return null;
+    final generation = host.generation;
+    if (generation != _libraryVersionGeneration) {
+      _libraryVersion = await host.libraryVersion();
+      _libraryVersionGeneration = generation;
+    }
+    final library = _libraryVersion;
+    if (library == set) return null;
+    return 'the vectors are for library version $set, the library is '
+        '${library ?? 'of an unknown version'}';
   }
 
   // -- search --
@@ -476,7 +549,12 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
     SemanticRankingConfig? ranking,
   }) async {
     final started = Stopwatch()..start();
-    final vectors = request.retrievalMode == SemanticRetrievalMode.lexicalOnly
+    final mismatch = request.retrievalMode == SemanticRetrievalMode.lexicalOnly
+        ? null
+        : await _versionMismatch();
+    final vectors =
+        request.retrievalMode == SemanticRetrievalMode.lexicalOnly ||
+            mismatch != null
         ? null
         : _engine;
     final worker = await host.worker();
@@ -520,7 +598,7 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
       final results = await _results(page.hits);
       final fellBack =
           request.retrievalMode != SemanticRetrievalMode.lexicalOnly &&
-          !page.semanticAvailable;
+          (!page.semanticAvailable || mismatch != null);
       final response = SemanticSearchResponse(
         results: results,
         totalCount: page.total,
@@ -529,8 +607,8 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
         countsAreExact: page.fullTextTotalExact,
         requestedMode: request.retrievalMode,
         executedMode: _executed(page.mode),
-        semanticAvailable: page.semanticAvailable,
-        fallbackReason: page.fallbackReason,
+        semanticAvailable: page.semanticAvailable && mismatch == null,
+        fallbackReason: mismatch ?? page.fallbackReason,
         fallbackKind: fellBack ? SemanticFailureKind.notReady : null,
         latencyMs: BigInt.from(started.elapsedMilliseconds),
         candidateWindowTruncated: page.fullTextCandidates < page.fullTextTotal,
@@ -650,7 +728,11 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
     required SemanticCancelHandle cancel,
   }) => _withSemanticToken(cancel, (t) async {
     final engine = await _open();
-    final texts = await host.texts([for (final x in targets) x.id.toInt()]);
+    // the line as the set embedded it (footnote bodies in place): the text
+    // the windows were cut from
+    final texts = await host.embeddedTexts([
+      for (final x in targets) x.id.toInt(),
+    ]);
     // each target's shown passage: its matched window, else the line
     final shown = <String>[];
     for (final x in targets) {
@@ -694,6 +776,9 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
     required SemanticCancelHandle cancel,
   }) => _withSemanticToken(cancel, (t) async {
     final engine = await _open();
+    if (await _versionMismatch() case final reason?) {
+      throw SemanticFailure(SemanticFailureKind.notReady, reason);
+    }
     List<int>? books = await host.booksFor(input.facets);
     if (input.bookPaths != null) {
       final only = <int>{

@@ -4,6 +4,7 @@ import 'package:otzaria/search/search_repository.dart' show SearchRepository;
 import 'package:otzaria/semantic_search/models/semantic_plugin_types.dart';
 
 import 'dart:async';
+import 'dart:convert' show utf8;
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' show min;
@@ -26,6 +27,8 @@ import 'package:otzaria/library_update/services/update_error_log.dart';
 import 'package:otzaria/semantic_search/models/semantic_search_request.dart';
 import 'package:otzaria/search_feedback/search_feedback_api.dart';
 import 'package:otzaria/search_feedback/search_feedback_service.dart';
+import 'package:otzaria/semantic_search/engine/keyed_semantic_backend.dart'
+    show vectorsFormatOf;
 import 'package:otzaria/semantic_search/engine/semantic_engine_backend.dart';
 import 'package:otzaria/semantic_search/models/semantic_availability.dart';
 import 'package:otzaria/semantic_search/models/semantic_engine_models.dart';
@@ -58,10 +61,18 @@ import 'package:otzaria/semantic_search/models/semantic_engine_types.dart'
         SemanticHighlightTarget,
         SemanticPassageHighlight,
         SemanticRetrievalMode;
+import 'package:otzaria_search/semantic_search.dart'
+    show
+        SemanticBodyResult,
+        SemanticHttpRequest,
+        SemanticSearchException,
+        SemanticUpdate,
+        SemanticUpdateOutcome;
 import 'package:path/path.dart' as p;
 import 'package:seforim_library_updater/seforim_library_updater.dart'
     show PatchDownloadCancelled, PatchDownloadException, PatchNetworkException;
 
+part 'semantic_keyed_update.dart';
 part 'semantic_mirror_update.dart';
 
 /// בתיקיית הוקטורים: ה-identity digest של סט ממשפחת החלונות.
@@ -560,6 +571,8 @@ class SemanticSearchRepository {
       final vectorDirectories = [
         paths.vectorsDirectory,
         paths.vectorsDownloadDirectory,
+        paths.keyedStagingDirectory,
+        '${paths.vectorsDirectory}-replaced',
       ];
       // רק תיקיות שלנו: תיקיית vectors של המשתמש באותו שם לא נמחקת.
       for (final dir in [
@@ -954,6 +967,7 @@ class SemanticSearchRepository {
     // a keyed set is served by the engine even where the other backend is
     // not in the build
     if (status.state == SemanticBackendState.notInBuild &&
+        !_keyedCatalog &&
         !await _engineManaged((await _basePaths()).vectorsDirectory)) {
       return of(
         SemanticAvailabilityPhase.hidden,
@@ -1536,9 +1550,12 @@ class SemanticSearchRepository {
       return _skipOrThrow(SemanticFailureKind.offline);
     }
     if (_moveInProgress) return _skipOrThrow(SemanticFailureKind.libraryMoving);
+    var paths = await _paths(model: modelChoice);
+    // the catalogue publishes keyed sets: the engine's update installs them
+    // (the engine is in every build, whatever the other backend)
+    if (_keyedCatalog) return _performKeyedJob(paths, offline: offline);
     if ((await _safeStatus()).state == SemanticBackendState.notInBuild) return;
 
-    var paths = await _paths(model: modelChoice);
     // a keyed set is the engine's: its own update keeps it current
     if (await _engineManaged(paths.vectorsDirectory)) return;
     final version = await _libraryVersion();

@@ -88,6 +88,10 @@ class SemanticPaths {
   /// סט הוקטורים, כפי שהוא נמסר למנוע.
   String get vectorsDirectory => p.join(root, 'vectors');
 
+  /// Where a keyed set is installed while [vectorsDirectory] still holds an
+  /// OXV set in use; it takes [vectorsDirectory]'s place once complete.
+  String get keyedStagingDirectory => p.join(root, 'vectors-keyed');
+
   /// תיקיית ההורדות של סט הוקטורים; נמחקת אחרי התקנה מוצלחת.
   String get vectorsDownloadDirectory => p.join(root, 'vectors-download');
 

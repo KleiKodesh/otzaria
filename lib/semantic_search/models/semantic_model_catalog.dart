@@ -23,6 +23,12 @@ class SemanticCatalogProfile {
   String get folder => '$kSemanticCatalogFolderPrefix$id';
   SemanticVectorsFamily get family => release.family!;
 
+  /// The profile's vectors are published in the engine's keyed format
+  /// (`vectors-<model>-keyed-<library tag>`, Otzaria/SeforimLibrary#320):
+  /// the engine's own update (`SemanticUpdate`) installs them, never the
+  /// OXV download path.
+  bool get keyedVectors => family.releaseTagPrefix.endsWith('-keyed-');
+
   factory SemanticCatalogProfile.parse(Map<String, dynamic> json) {
     final id = _slug(json['id']);
     final label = json['label'];

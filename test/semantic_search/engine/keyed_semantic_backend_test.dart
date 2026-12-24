@@ -49,6 +49,15 @@ class _Host implements KeyedSemanticHost {
   };
 
   @override
+  Future<Map<int, String>> embeddedTexts(List<int> lineIds) => texts(lineIds);
+
+  /// The library version the host reports (the set's, unless a test moves it).
+  int? version;
+
+  @override
+  Future<int?> libraryVersion() async => version;
+
+  @override
   Future<Map<(int, int), int>> lineIdsAt(List<(int, int)> places) async {
     final want = places.toSet();
     return {
@@ -121,7 +130,7 @@ void main() {
     index.close();
     query = lines.values.firstWhere((l) => l.$1 == 2 && l.$2 == 0).$3;
     worker = await SearchWorker.spawn(dir.path, nativePath: native);
-    host = _Host(worker, lines, query.split(' ')[1]);
+    host = _Host(worker, lines, query.split(' ')[1])..version = libraryVersion;
   });
 
   tearDownAll(() async {
@@ -312,6 +321,101 @@ void main() {
 
       await backend.disable();
       expect((await backend.status()).state, SemanticBackendState.notInBuild);
+    },
+    skip: skip,
+  );
+
+  test(
+    'a library at another version than the set: no semantic hit, no wrong line',
+    () async {
+      final backend = KeyedSemanticBackend(host);
+      await backend.open(
+        SemanticOpenRequest(
+          vectorsDir: vectors,
+          modelPath: '',
+          modelIdentityJson: '',
+        ),
+      );
+      SemanticSearchRequest request(SemanticRetrievalMode mode) =>
+          SemanticSearchRequest(
+            query: query,
+            facets: const [],
+            limit: 10,
+            retrievalMode: mode,
+          );
+      try {
+        // at the set's version the semantic side serves
+        final same = (await backend.search(
+          request(SemanticRetrievalMode.hybrid),
+          cancel: SemanticCancelHandle(),
+        )).response;
+        expect(same.semanticAvailable, isTrue);
+        expect(
+          same.results.any((r) => r.source != SemanticResultSource.lexical),
+          isTrue,
+        );
+
+        // the library moved on (its lines may have moved): the semantic side
+        // is off until the set is updated, the full-text side still serves
+        host.version = libraryVersion + 1;
+        host.generation++;
+        final moved = (await backend.search(
+          request(SemanticRetrievalMode.hybrid),
+          cancel: SemanticCancelHandle(),
+        )).response;
+        expect(moved.semanticAvailable, isFalse);
+        expect(moved.fallbackKind, SemanticFailureKind.notReady);
+        expect(moved.fallbackReason, contains('${libraryVersion + 1}'));
+        expect(moved.executedMode, SemanticExecutedMode.lexicalOnly);
+        expect(moved.results, isNotEmpty);
+        expect(
+          moved.results.every((r) => r.source == SemanticResultSource.lexical),
+          isTrue,
+        );
+        final semanticOnly = (await backend.search(
+          request(SemanticRetrievalMode.semanticOnly),
+          cancel: SemanticCancelHandle(),
+        )).response;
+        expect(
+          semanticOnly.results.where(
+            (r) => r.source != SemanticResultSource.lexical,
+          ),
+          isEmpty,
+        );
+        await expectLater(
+          backend.nearest(
+            SemanticNearestInput(
+              points: [SemanticPoint(text: query, asPassage: false)],
+              topK: 5,
+              facets: const [],
+              exclude: const [],
+              pool: SemanticPool.best,
+              maxCandidates: 50,
+              rescore: false,
+            ),
+            cancel: SemanticCancelHandle(),
+          ),
+          throwsA(
+            isA<SemanticFailure>().having(
+              (f) => f.kind,
+              'kind',
+              SemanticFailureKind.notReady,
+            ),
+          ),
+        );
+        // an unknown library version is not the set's either
+        host.version = null;
+        host.generation++;
+        final unknown = (await backend.search(
+          request(SemanticRetrievalMode.hybrid),
+          cancel: SemanticCancelHandle(),
+        )).response;
+        expect(unknown.semanticAvailable, isFalse);
+      } finally {
+        host.version = libraryVersion;
+        host.generation++;
+        await backend.disable();
+      }
     },
     skip: skip,
   );

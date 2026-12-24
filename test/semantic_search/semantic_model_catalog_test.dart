@@ -372,6 +372,32 @@ void main() {
     },
   );
 
+  test(
+    'a profile may move its vectors to a new release prefix; the cache '
+    'keeps the new one',
+    () async {
+      final file = File('${root.path}/catalog.json');
+      final client = CatalogClient();
+      final store = SemanticCatalogStore(file, client);
+      await store.refresh();
+      final changed = jsonDecode(catalogue(revision: 2)) as Map;
+      ((changed['profiles'] as List).single
+              as Map)['vectorReleasePrefix'] =
+          'vectors-daas-p256-keyed-';
+      client.value = jsonEncode(changed);
+      await store.refresh();
+      expect(store.current!.revision, 2);
+      expect(
+        store.preferred!.family.releaseTagPrefix,
+        'vectors-daas-p256-keyed-',
+      );
+      expect(store.preferred!.keyedVectors, isTrue);
+      final reopened = SemanticCatalogStore(file, client);
+      await reopened.load();
+      expect(reopened.preferred!.keyedVectors, isTrue);
+    },
+  );
+
   SemanticSearchRepository repository(
     FakeBackend backend,
     FakeSettingsStore settings,

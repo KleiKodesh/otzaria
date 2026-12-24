@@ -482,7 +482,7 @@ void main() {
       );
       await started.future;
 
-      f.repository.scheduleVectorsUpdate();
+      unawaited(f.repository.updateVectorsWithLibrary());
       expect(f.backend.installRequests, isEmpty, reason: 'לא במקביל');
 
       gate.complete();
@@ -510,7 +510,6 @@ void main() {
       );
       expect(f.downloads.urls, isEmpty);
       expect(f.backend.vectors.libraryVersion, 31);
-      expect(f.settings.lastVectorsUpdate, isNotNull);
       expect(statuses, [
         LibraryMessages.mirrorSemanticVerifying,
         LibraryMessages.mirrorSemanticInstalling,
@@ -581,7 +580,6 @@ void main() {
           _installedV30.identityDigest,
         );
         expect(await marker.readAsString(), _installedV30.identityDigest);
-        expect(f.settings.lastVectorsUpdate, isNull);
         expect(f.settings.skippedVectorsRelease, isNull);
       });
     }
@@ -711,7 +709,6 @@ void main() {
       );
 
       expect(installed, isFalse, reason: 'לא הותקן דבר');
-      expect(f.settings.lastVectorsUpdate, isNull);
       expect(f.backend.installRequests, isEmpty);
       expect(f.backend.vectors, newer);
     });
@@ -817,7 +814,6 @@ void main() {
       );
 
       expect(installed, isFalse, reason: 'לא הותקן דבר');
-      expect(f.settings.lastVectorsUpdate, isNull);
       expect(f.backend.installRequests, isEmpty);
       expect(f.backend.vectors, newer);
     });
@@ -847,7 +843,6 @@ void main() {
         throwsA(_failedWith(LibraryMessages.mirrorSemanticIncompatible)),
       );
       expect(f.settings.skippedVectorsRelease, isNull, reason: 'לא ננעל');
-      expect(f.settings.lastVectorsUpdate, isNull, reason: 'לא הותקן דבר');
     });
 
     test('כשל התקנה אחר: כשל עם הודעה, והסט הישן נשאר', () async {
@@ -878,7 +873,6 @@ void main() {
       );
 
       expect(f.backend.installRequests, isEmpty);
-      expect(f.settings.lastVectorsUpdate, isNull);
     });
 
     test('ביטול בזמן ההתקנה מגיע למנוע, ואינו כשל', () async {
@@ -895,7 +889,6 @@ void main() {
       await running;
 
       expect(backend.sawCancel.isCompleted, isTrue);
-      expect(f.settings.lastVectorsUpdate, isNull);
     });
 
     test('סט שנעלם בזמן האימות: אין התקנה ראשונה במקום עדכון', () async {
@@ -954,11 +947,9 @@ void main() {
     });
 
     test(
-      'סט שדחה המנוע בשדה מותר: אין כתיבת זמן עדכון, גם במסלול מפוצל',
+      'סט שדחה המנוע בשדה מותר: לא נדלג עליו, גם במסלול מפוצל',
       () async {
         final f = subject(found: release(parts: 2));
-        final before = DateTime(2020);
-        f.settings.lastVectorsUpdate = before;
         f.backend.installFailures.add(
           const SemanticFailure(
             SemanticFailureKind.artifactIncompatible,
@@ -972,7 +963,6 @@ void main() {
           throwsA(_failedWith(LibraryMessages.mirrorSemanticIncompatible)),
         );
 
-        expect(f.settings.lastVectorsUpdate, before);
         expect(f.settings.skippedVectorsRelease, isNull);
       },
     );
@@ -1118,8 +1108,6 @@ void main() {
           f.repository.updateVectorsFromMirror(source: f.source),
           throwsA(isA<CompanionItemFailed>()),
         );
-
-        expect(f.settings.lastVectorsUpdate, isNull);
       },
     );
 
@@ -1140,7 +1128,7 @@ void main() {
         throwsA(_failedWith(LibraryMessages.mirrorSemanticBusy)),
         reason: 'ההתקנה הנטושה עוד רצה',
       );
-      f.repository.scheduleVectorsUpdate();
+      unawaited(f.repository.updateVectorsWithLibrary());
       expect(backend.installRequests, hasLength(1), reason: 'לא במקביל');
 
       backend.release.complete();
@@ -1315,7 +1303,7 @@ void main() {
         isCancelled: () => cancelled,
       );
       await started.future;
-      f.repository.scheduleVectorsUpdate();
+      unawaited(f.repository.updateVectorsWithLibrary());
       expect(network.lookups, isEmpty, reason: 'לא במקביל');
 
       cancelled = true;

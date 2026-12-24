@@ -244,6 +244,11 @@ abstract class LibraryMessages {
 
   static const String mirrorSemanticUpdated = 'נתוני החיפוש החכם עודכנו מהכונן';
 
+  /// עדכון הספרייה הצליח, אבל הווקטורים שלו לא עודכנו.
+  static const String semanticVectorsUpdateFailed =
+      'הספרייה עודכנה, אבל עדכון נתוני החיפוש החכם נכשל. הוא ינוסה שוב בעדכון '
+      'הספרייה הבא';
+
   static const String mirrorSemanticBusy =
       'עדכון נתוני החיפוש החכם כבר רץ ברקע, ולכן לא עודכן מהכונן';
 

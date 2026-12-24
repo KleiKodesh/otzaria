@@ -36,7 +36,6 @@ import 'package:otzaria/semantic_search/models/semantic_failure.dart';
 import 'package:otzaria/semantic_search/models/semantic_model_identity.dart';
 import 'package:otzaria/semantic_search/models/semantic_model_release.dart';
 import 'package:otzaria/semantic_search/models/semantic_paths.dart';
-import 'package:otzaria/semantic_search/models/semantic_update_frequency.dart';
 import 'package:otzaria/semantic_search/models/semantic_vectors_family.dart';
 import 'package:otzaria/semantic_search/models/semantic_vectors_release.dart';
 import 'package:otzaria/semantic_search/onnx_runtime_locator.dart';
@@ -98,7 +97,8 @@ typedef SemanticFileDownloader = Future<void> Function({
 ///
 /// שום דבר כאן אינו רץ בעליית התוכנה: [instance] נוצר בגישה הראשונה, והמנוע
 /// נפתח רק ב-[ensureOpen] או ב-[search]. ההורדה הראשונה רק דרך
-/// [enableAndDownload]; אחריה הוקטורים מתעדכנים ברקע ([scheduleVectorsUpdate]).
+/// [enableAndDownload]; אחריה הוקטורים מתעדכנים רק יחד עם עדכון הספרייה
+/// ([updateVectorsWithLibrary]).
 class SemanticSearchRepository {
   SemanticSearchRepository({
     SemanticEngineBackend? backend,
@@ -467,44 +467,38 @@ class SemanticSearchRepository {
     await _runJob(userInitiated: true);
   }
 
-  /// עדכון ברקע אחרי עדכון ספרייה; לא פועל בלי הורדה קודמת, אחרי עצירה
-  /// ידנית או בהעברת ספרייה. [libraryTag] חוסך סריקת releases.
-  void scheduleVectorsUpdate({String? libraryTag}) {
+  /// עדכון נתוני החיפוש החכם, תמיד כחלק מעדכון הספרייה (מהרשת או מהכונן)
+  /// ובאותו שלב: הספרייה והווקטורים שלה הם עדכון אחד. אין עדכון וקטורים בנפרד;
+  /// ההורדה העצמאית היחידה היא הראשונה, כשהמשתמש מפעיל את החיפוש החכם
+  /// ([enableAndDownload]). עדכון ספרייה אוטומטי (לפי הגדרת העדכונים
+  /// האוטומטיים) או ידני כולל אותו. לא פועל בלי הפעלה, אחרי עצירה ידנית או
+  /// בהעברת ספרייה. כשל אינו מכשיל את עדכון הספרייה: הוא מוחזר, כדי שהמשתמש
+  /// יידע. מיפוי שורות שזזו (keySemanticMapMovedLines) הוא רק רשת ביטחון למקרה
+  /// כזה.
+  Future<SemanticFailure?> updateVectorsWithLibrary({
+    String? libraryTag,
+  }) async {
     try {
       if (!_settings.dataEnabled ||
           _settings.downloadPaused ||
           _moveInProgress) {
-        return;
-      }
-    } catch (error, stackTrace) {
-      _log('scheduleVectorsUpdate', error, stackTrace);
-      return;
-    }
-    if (libraryTag != null) _libraryTagHint = libraryTag;
-    unawaited(_runJob(userInitiated: false));
-  }
-
-  /// עדכון נתוני החיפוש החכם כחלק מעדכון הספרייה, באותו שלב (עדכון אחד
-  /// אטומי): כשהחיפוש החכם מופעל, עדכון הספרייה ממתין לעדכון הווקטורים לגרסת
-  /// הספרייה החדשה, בלי קשר לתדירות העדכון ברקע. ספרייה שעודכנה בלי הווקטורים
-  /// שלה היא עדכון שגוי; מיפוי שורות שזזו (keySemanticMapMovedLines) הוא רק
-  /// רשת ביטחון למקרה שהעדכון נכשל או נעצר. לא פועל בלי הורדה קודמת, אחרי
-  /// עצירה ידנית או בהעברת ספרייה. כשל אינו מכשיל את עדכון הספרייה (נרשם ביומן).
-  Future<void> updateVectorsWithLibrary({String? libraryTag}) async {
-    try {
-      if (!_settings.dataEnabled ||
-          _settings.downloadPaused ||
-          _moveInProgress) {
-        return;
+        return null;
       }
     } catch (error, stackTrace) {
       _log('updateVectorsWithLibrary', error, stackTrace);
-      return;
+      return null;
     }
     if (libraryTag != null) _libraryTagHint = libraryTag;
     _explicitUpdate = true;
-    await _runJob(userInitiated: false);
+    _lastFailure = null;
+    await _runJob(userInitiated: true);
+    return _lastFailure;
   }
+
+  /// עבודה בלי עדכון ספרייה, כמו אחרי שינוי דיוק או מודל: מורידה רק את רכיב
+  /// החיפוש החסר, לא וקטורים חדשים.
+  @visibleForTesting
+  Future<void> runJobWithoutLibraryUpdate() => _runJob(userInitiated: false);
 
   /// מסתיים כשההורדה או ההתקנה שרצות מסתיימות.
   @visibleForTesting
@@ -533,9 +527,6 @@ class SemanticSearchRepository {
     }
   }
 
-  /// מתי הנתונים מתעדכנים ברקע אחרי עדכון ספרייה.
-  SemanticUpdateFrequency get updateFrequency => _settings.updateFrequency;
-
   @visibleForTesting
   SemanticDataFailureLog failureLog = SemanticDataFailureLog.shared;
 
@@ -558,9 +549,6 @@ class SemanticSearchRepository {
       'Offline mode': '${_settings.isOfflineMode}',
     };
   }
-
-  Future<void> setUpdateFrequency(SemanticUpdateFrequency value) =>
-      _settings.setUpdateFrequency(value);
 
   /// מוחק את המודל, הוקטורים וההורדות, ומפסיק את העדכון ברקע.
   Future<void> removeData() async {
@@ -1553,7 +1541,10 @@ class SemanticSearchRepository {
   /// התקנה אחרת של הסט רצה: מנסים שוב מאוחר יותר, בלי כשל.
   void _scheduleBusyRetry() {
     _busyRetry?.cancel();
-    _busyRetry = Timer(_busyRetryDelay, scheduleVectorsUpdate);
+    _busyRetry = Timer(
+      _busyRetryDelay,
+      () => unawaited(updateVectorsWithLibrary()),
+    );
   }
 
   /// ברקע מדלג בשקט; בבקשת משתמש זורק [kind].
@@ -1600,13 +1591,10 @@ class SemanticSearchRepository {
         'the bundled ONNX Runtime library is missing',
       );
     }
-    final updateDue =
-        _explicitUpdate ||
-        isSemanticRoutineUpdateDue(
-          frequency: _settings.updateFrequency,
-          lastUpdate: _settings.lastVectorsUpdate,
-          now: DateTime.now(),
-        );
+    // הווקטורים מתעדכנים רק עם עדכון הספרייה ([updateVectorsWithLibrary]) או
+    // בהפעלה הראשונה ([enableAndDownload]); שינוי דיוק או מודל מוריד רק את
+    // רכיב החיפוש החסר.
+    final updateDue = _explicitUpdate;
     if (!updateDue && isCatalogSwitchPending) return;
     final routineUpdateBlocked =
         !updateDue &&
@@ -1650,7 +1638,8 @@ class SemanticSearchRepository {
       }
     }
     if (routineUpdateBlocked && release == null) {
-      // הווקטורים ממתינים לתדירות, אבל רכיב החיפוש שנבחר (למשל דיוק אחר) יורד.
+      // הווקטורים ממתינים לעדכון הספרייה, אבל רכיב החיפוש שנבחר (למשל דיוק
+      // אחר) יורד.
       final selected = quantization;
       final model = await _missingModelFiles(paths, selected);
       if (model.missing.isNotEmpty) {
@@ -1811,7 +1800,6 @@ class SemanticSearchRepository {
         );
       }
     }
-    await _settings.setLastVectorsUpdate(DateTime.now());
     try {
       await deleteSemanticOwnedDirectory(downloadDir.path);
     } on FileSystemException catch (error, stackTrace) {

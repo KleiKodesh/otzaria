@@ -1,3 +1,4 @@
+import 'dart:async';
 // The keyed vector set installed for real, over the network, through the
 // app's own update path (SemanticSearchRepository -> SemanticUpdate.start,
 // the app's HTTP stack, this build's catalogue): Otzaria's published keyed
@@ -32,8 +33,7 @@ class _Host implements KeyedSemanticHost {
   @override
   int get generation => 0;
   @override
-  Future<SearchOptions?> fullText(SemanticSearchRequest request) async =>
-      null;
+  Future<SearchOptions?> fullText(SemanticSearchRequest request) async => null;
   @override
   Future<List<int>?> booksFor(List<String> facets) async => null;
   @override
@@ -110,7 +110,7 @@ void main() {
       final vectors = p.join(root.path, 'vectors');
       try {
         expect(await vectorsFormatOf(vectors), isNull);
-        repo.scheduleVectorsUpdate(libraryTag: tag);
+        unawaited(repo.updateVectorsWithLibrary(libraryTag: tag));
         await repo.enableAndDownload();
         await repo.pendingJob;
         final availability = repo.availability;
@@ -125,7 +125,6 @@ void main() {
           'generation ${info.generation}, ${info.bytesOnDisk} bytes',
         );
         expect(info.libraryVersion, version);
-        expect(settings.lastVectorsUpdate, isNotNull);
 
         // a later due update finds the set current and keeps it
         final generation = info.generation;

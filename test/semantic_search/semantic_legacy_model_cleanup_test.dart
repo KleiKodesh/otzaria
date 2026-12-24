@@ -10,7 +10,6 @@ import 'package:otzaria/semantic_search/models/semantic_availability.dart';
 import 'package:otzaria/semantic_search/models/semantic_model_identity.dart';
 import 'package:otzaria/semantic_search/models/semantic_model_release.dart';
 import 'package:otzaria/semantic_search/models/semantic_paths.dart';
-import 'package:otzaria/semantic_search/models/semantic_update_frequency.dart';
 import 'package:otzaria/semantic_search/repository/semantic_data_ownership.dart';
 import 'package:otzaria/semantic_search/repository/semantic_search_repository.dart';
 import 'package:path/path.dart' as p;
@@ -112,55 +111,45 @@ void main() {
     });
   });
 
-  group('ניקוי כשהווקטורים ממתינים לתדירות', () {
-    FakeSettingsStore settings([
-      SemanticUpdateFrequency frequency = SemanticUpdateFrequency.manual,
-    ]) => FakeSettingsStore()
-      ..dataEnabled = true
-      ..updateFrequency = frequency
-      ..lastVectorsUpdate = DateTime.now();
+  group('ניקוי כשהווקטורים ממתינים לעדכון הספרייה', () {
+    FakeSettingsStore settings() => FakeSettingsStore()..dataEnabled = true;
 
-    for (final frequency in [
-      SemanticUpdateFrequency.manual,
-      SemanticUpdateFrequency.monthly,
-    ]) {
-      for (final modelInstalled in [false, true]) {
-        test('מנקה בבטחה: $frequency, מותקן=$modelInstalled', () async {
-          if (modelInstalled) installVerifiedModel();
-          final legacy = legacyModel(owned: true);
-          final backend = FakeBackend()..vectors = installedV30;
-          final locator = FakeLocator();
-          final downloads = FakeDownloads();
-          final repository = buildRepository(
-            root: root,
-            backend: backend,
-            locator: locator,
-            download: downloads.call,
-            settings: settings(frequency),
-            modelReleases: verifiedModelReleases,
-            libraryVersion: 31,
-          );
+    for (final modelInstalled in [false, true]) {
+      test('מנקה בבטחה: מותקן=$modelInstalled', () async {
+        if (modelInstalled) installVerifiedModel();
+        final legacy = legacyModel(owned: true);
+        final backend = FakeBackend()..vectors = installedV30;
+        final locator = FakeLocator();
+        final downloads = FakeDownloads();
+        final repository = buildRepository(
+          root: root,
+          backend: backend,
+          locator: locator,
+          download: downloads.call,
+          settings: settings(),
+          modelReleases: verifiedModelReleases,
+          libraryVersion: 31,
+        );
 
-          repository.scheduleVectorsUpdate();
-          await repository.pendingJob;
+        unawaited(repository.runJobWithoutLibraryUpdate());
+        await repository.pendingJob;
 
-          expect(
-            repository.availability.phase,
-            SemanticAvailabilityPhase.ready,
-          );
-          expect(legacy.existsSync(), isFalse);
-          expect(Directory(paths().modelDirectory).existsSync(), isTrue);
-          expect(locator.lookups, isEmpty);
-          expect(backend.installRequests, isEmpty);
-          expect(downloads.urls.isEmpty, modelInstalled);
-          expect(
-            downloads.urls.every(
-              (url) => url.startsWith('https://models.test/'),
-            ),
-            isTrue,
-          );
-        });
-      }
+        expect(
+          repository.availability.phase,
+          SemanticAvailabilityPhase.ready,
+        );
+        expect(legacy.existsSync(), isFalse);
+        expect(Directory(paths().modelDirectory).existsSync(), isTrue);
+        expect(locator.lookups, isEmpty);
+        expect(backend.installRequests, isEmpty);
+        expect(downloads.urls.isEmpty, modelInstalled);
+        expect(
+          downloads.urls.every(
+            (url) => url.startsWith('https://models.test/'),
+          ),
+          isTrue,
+        );
+      });
     }
 
     test('מודל ישן ללא סימון נשמר גם עם זהות מוכרת', () async {
@@ -177,7 +166,7 @@ void main() {
         libraryVersion: 31,
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.runJobWithoutLibraryUpdate());
       await repository.pendingJob;
 
       expect(legacy.existsSync(), isTrue);
@@ -206,7 +195,7 @@ void main() {
         libraryVersion: 31,
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.runJobWithoutLibraryUpdate());
       await repository.pendingJob;
 
       expect(File(p.join(legacy.path, 'model.onnx')).existsSync(), isTrue);
@@ -230,7 +219,7 @@ void main() {
           libraryVersion: 31,
         );
 
-        repository.scheduleVectorsUpdate();
+        unawaited(repository.runJobWithoutLibraryUpdate());
         await repository.pendingJob;
 
         expect(File(p.join(legacy.path, 'model.onnx')).existsSync(), isTrue);
@@ -263,7 +252,7 @@ void main() {
         libraryVersion: 31,
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.runJobWithoutLibraryUpdate());
       await repository.pendingJob;
 
       expect(
@@ -285,7 +274,7 @@ void main() {
         libraryVersion: 31,
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.runJobWithoutLibraryUpdate());
       await repository.pendingJob;
 
       expect(legacy.existsSync(), isTrue);
@@ -330,7 +319,7 @@ void main() {
         libraryVersion: 31,
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.runJobWithoutLibraryUpdate());
       await repository.pendingJob;
 
       expect(legacy.existsSync(), isTrue);
@@ -349,7 +338,7 @@ void main() {
         libraryVersion: 31,
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.runJobWithoutLibraryUpdate());
       await repository.pendingJob;
 
       expect(downloads.urls, isNotEmpty);
@@ -372,7 +361,7 @@ void main() {
         libraryVersion: 31,
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.runJobWithoutLibraryUpdate());
       try {
         await waitFor(() => downloads.urls.isNotEmpty);
         expect(downloads.urls, isNotEmpty);
@@ -424,7 +413,7 @@ void main() {
             },
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.runJobWithoutLibraryUpdate());
       await repository.pendingJob;
 
       expect(store.downloadPaused, isTrue);
@@ -449,7 +438,7 @@ void main() {
       );
 
       await IOOverrides.runWithIOOverrides(() async {
-        repository.scheduleVectorsUpdate();
+        unawaited(repository.runJobWithoutLibraryUpdate());
         await repository.pendingJob;
       }, denied);
 
@@ -461,7 +450,7 @@ void main() {
       );
       expect(File(p.join(legacy.path, 'model.onnx')).existsSync(), isTrue);
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.runJobWithoutLibraryUpdate());
       await repository.pendingJob;
 
       expect(repository.availability.phase, SemanticAvailabilityPhase.ready);

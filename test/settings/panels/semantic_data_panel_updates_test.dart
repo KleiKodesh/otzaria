@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/semantic_search/models/semantic_availability.dart';
-import 'package:otzaria/semantic_search/models/semantic_update_frequency.dart';
 import 'package:otzaria/settings/panels/semantic_data_panel.dart';
 
 import '../../semantic_search/semantic_test_support.dart';
@@ -22,7 +21,7 @@ void main() {
     }
   });
 
-  testWidgets('נתונים מוכנים: בחירת תדירות נשמרת, ו"בדוק עדכון" מוצג', (
+  testWidgets('נתונים מוכנים: אין עדכון נפרד ואין תדירות עדכון', (
     tester,
   ) async {
     installModelFiles(root);
@@ -54,21 +53,11 @@ void main() {
 
     expect(
       find.byKey(const ValueKey('semantic-data-update-frequency')),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       find.byKey(const ValueKey('semantic-data-update-now')),
-      findsOneWidget,
+      findsNothing,
     );
-
-    await tester.tap(find.text('ידני'));
-    await tester.runAsync(
-      () => waitFor(
-        () => settings.updateFrequency == SemanticUpdateFrequency.manual,
-      ),
-    );
-    await tester.pump();
-
-    expect(settings.updateFrequency, SemanticUpdateFrequency.manual);
   });
 }

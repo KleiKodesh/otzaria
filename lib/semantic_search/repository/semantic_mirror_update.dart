@@ -79,7 +79,7 @@ extension SemanticMirrorUpdate on SemanticSearchRepository {
         })
         .whenComplete(() {
           _job = null;
-          if (_updateRequested) scheduleVectorsUpdate();
+          if (_updateRequested) unawaited(_runJob(userInitiated: false));
         });
     return job;
   }
@@ -301,7 +301,6 @@ extension SemanticMirrorUpdate on SemanticSearchRepository {
             onProgress,
           );
     if (!installed || _jobCancel.isCancelled) return false;
-    await _settings.setLastVectorsUpdate(DateTime.now());
     _compactIfNeeded();
     return true;
   }

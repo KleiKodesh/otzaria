@@ -89,7 +89,7 @@ void main() {
       final first = repo.enableAndDownload();
       await waitFor(() => downloads.urls.isNotEmpty);
       version = 31;
-      repo.scheduleVectorsUpdate(libraryTag: 'v31-20261004');
+      unawaited(repo.updateVectorsWithLibrary(libraryTag: 'v31-20261004'));
       gate.complete();
       await first;
       await Future<void>.delayed(const Duration(milliseconds: 30));

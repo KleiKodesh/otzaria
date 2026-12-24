@@ -92,7 +92,10 @@ class CompanionAssetsService {
   final BiographiesDownloader Function() _biographiesFactory;
   final int maxExtractedBytes;
   final VoidCallback _invalidateExternalBooksCache;
-  final FutureOr<void> Function(String? libraryTag)? _scheduleSemanticVectorsUpdate;
+
+  /// עדכון וקטורי החיפוש החכם עם הספרייה; מחזיר הודעה למשתמש כשנכשל.
+  final FutureOr<String?> Function(String? libraryTag)?
+  _updateSemanticVectorsWithLibrary;
   final CompanionItemGate? _itemGate;
   final CompanionSemanticVectorsRun? _semanticVectorsFromMirror;
 
@@ -103,7 +106,7 @@ class CompanionAssetsService {
     BiographiesDownloader Function()? biographiesFactory,
     this.maxExtractedBytes = kDefaultMaxExtractedBytes,
     VoidCallback? invalidateExternalBooksCache,
-    this._scheduleSemanticVectorsUpdate,
+    this._updateSemanticVectorsWithLibrary,
     this._itemGate,
     this._semanticVectorsFromMirror,
   }) : _clientFactory = clientFactory ?? http.Client.new,
@@ -209,15 +212,16 @@ class CompanionAssetsService {
     }
 
     // וקטורי החיפוש החכם מתעדכנים באותו שלב של עדכון הספרייה (עדכון אחד אטומי):
-    // ספרייה בלי הווקטורים של גרסתה היא עדכון שגוי. ממתינים לסיום.
+    // ספרייה בלי הווקטורים של גרסתה היא עדכון שגוי. ממתינים לסיום; כשל אינו
+    // מכשיל את עדכון הספרייה, אבל המשתמש מקבל עליו הודעה.
     try {
-      await _scheduleSemanticVectorsUpdate?.call(libraryReleaseTag);
-    } catch (e, st) {
-      logUpdateIssue(
-        'Companion assets: semantic vectors schedule failed',
-        e,
-        st,
+      final failure = await _updateSemanticVectorsWithLibrary?.call(
+        libraryReleaseTag,
       );
+      if (failure != null) onItemFailed?.call(failure);
+    } catch (e, st) {
+      logUpdateIssue('Companion assets: semantic vectors update failed', e, st);
+      onItemFailed?.call(LibraryMessages.semanticVectorsUpdateFailed);
     }
     return libraryChanged;
   }

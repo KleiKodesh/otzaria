@@ -145,14 +145,6 @@ class SettingsRepository {
   static const String keySemanticSkippedVectorsRelease =
       'key-semantic-skipped-vectors-release';
 
-  /// מתי נתוני החיפוש החכם מתעדכנים ברקע (SemanticUpdateFrequency).
-  static const String keySemanticUpdateFrequency =
-      'key-semantic-update-frequency';
-
-  /// מועד ההתקנה המוצלחת האחרונה של וקטורי החיפוש החכם (ISO-8601).
-  static const String keySemanticLastVectorsUpdate =
-      'key-semantic-last-vectors-update';
-
   /// חיפוש חכם: כשנתוני החיפוש (הווקטורים) הם של גרסת ספרייה אחרת מזו שבמחשב,
   /// השורות שהם מצביעים עליהן ממופות למקומן בספרייה הנוכחית (ברירת מחדל: פעיל,
   /// כבקשת אוצריא). כבוי: התוצאות במספור של גרסת הנתונים. החיפוש לעולם אינו נכבה.
@@ -408,8 +400,7 @@ class SettingsRepository {
     keySemanticDataEnabled,
     keySemanticDownloadPaused,
     keySemanticSkippedVectorsRelease,
-    keySemanticUpdateFrequency,
-    keySemanticLastVectorsUpdate,
+    keySemanticMapMovedLines,
     keyLibraryPath,
     keyIndexPath,
     keyDatabasesPath,

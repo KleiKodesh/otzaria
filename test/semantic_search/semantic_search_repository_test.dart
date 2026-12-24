@@ -289,7 +289,7 @@ void main() {
         locator: locator,
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.updateVectorsWithLibrary());
       await repository.pendingJob;
 
       expect(downloads.urls, isEmpty);
@@ -378,7 +378,7 @@ void main() {
         settings: settings,
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.updateVectorsWithLibrary());
       await repository.pendingJob;
       expect(locator.lookups, isEmpty);
 
@@ -391,7 +391,7 @@ void main() {
         settings: settings,
         libraryVersion: 31,
       );
-      offline.scheduleVectorsUpdate();
+      unawaited(offline.updateVectorsWithLibrary());
       await offline.pendingJob;
       expect(locator.lookups, isEmpty);
 
@@ -404,7 +404,7 @@ void main() {
         settings: settings,
         libraryVersion: 31,
       );
-      online.scheduleVectorsUpdate();
+      unawaited(online.updateVectorsWithLibrary());
       await online.pendingJob;
       expect(locator.lookups, [31]);
     });
@@ -680,7 +680,7 @@ void main() {
       expect(repository.availability.phase, SemanticAvailabilityPhase.ready);
       final before = downloads.urls.length;
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.updateVectorsWithLibrary());
       await repository.pendingJob;
       expect(downloads.urls.length, before);
     });
@@ -775,7 +775,7 @@ void main() {
         locator: FakeLocator(releaseV30()),
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.updateVectorsWithLibrary());
       await waitFor(() => downloads.lastIsCancelled != null);
       final joined = repository.enableAndDownload();
       gate.complete();
@@ -810,7 +810,7 @@ void main() {
       expect(repository.availability.pausedByUser, isTrue);
 
       final lookups = locator.lookups.length;
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.updateVectorsWithLibrary());
       await repository.pendingJob;
       expect(locator.lookups.length, lookups);
 
@@ -873,7 +873,7 @@ void main() {
       );
 
       await repository.releaseForLibraryMove();
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.updateVectorsWithLibrary());
       await repository.pendingJob;
       await repository.enableAndDownload();
       expect(downloads.urls, isEmpty);
@@ -896,7 +896,9 @@ void main() {
         locator: locator,
       );
 
-      repository.scheduleVectorsUpdate(libraryTag: 'v30-20260930165019');
+      unawaited(
+        repository.updateVectorsWithLibrary(libraryTag: 'v30-20260930165019'),
+      );
       await repository.pendingJob;
 
       expect(locator.tags, ['v30-20260930165019']);
@@ -944,7 +946,7 @@ void main() {
             : throw StateError('windows identity read'),
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.updateVectorsWithLibrary());
       await repository.pendingJob;
 
       expect(locator.candidates.single, [
@@ -984,7 +986,7 @@ void main() {
           bundledModelJson(),
         );
 
-        repository.scheduleVectorsUpdate();
+        unawaited(repository.updateVectorsWithLibrary());
         await repository.pendingJob;
 
         expect(locator.candidates.single.map((c) => c.family), [
@@ -1000,7 +1002,7 @@ void main() {
         expect(disable, lessThan(backend.calls.indexOf('install')));
         expect(windowsMarker().readAsStringSync(), windowsDigest);
 
-        repository.scheduleVectorsUpdate();
+        unawaited(repository.updateVectorsWithLibrary());
         await repository.pendingJob;
         expect(locator.lookups, hasLength(1));
 
@@ -1084,7 +1086,7 @@ void main() {
         libraryVersion: 31,
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.updateVectorsWithLibrary());
       await repository.pendingJob;
 
       expect(locator.candidates.single.map((c) => c.family), [
@@ -1114,7 +1116,7 @@ void main() {
         ),
       );
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.updateVectorsWithLibrary());
       await repository.pendingJob;
 
       expect(downloads.urls, isEmpty);
@@ -1156,7 +1158,7 @@ void main() {
           libraryVersion: 31,
         );
 
-        repository.scheduleVectorsUpdate();
+        unawaited(repository.updateVectorsWithLibrary());
         await repository.pendingJob;
         expect(
           settings.skippedVectorsRelease,
@@ -1164,7 +1166,7 @@ void main() {
         );
         final before = downloads.urls.length;
 
-        repository.scheduleVectorsUpdate();
+        unawaited(repository.updateVectorsWithLibrary());
         await repository.pendingJob;
         expect(downloads.urls.length, before);
         expect(backend.installRequests, hasLength(1));
@@ -1234,7 +1236,7 @@ void main() {
     );
 
     Future<void> update() async {
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.updateVectorsWithLibrary());
       await repository.pendingJob;
     }
 
@@ -1543,7 +1545,7 @@ void main() {
       );
       downloads.urls.clear();
 
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.updateVectorsWithLibrary());
       await waitFor(() => backend.compactHandles.single.isCancelled);
       await repository.cancelDownload();
       gate.complete();

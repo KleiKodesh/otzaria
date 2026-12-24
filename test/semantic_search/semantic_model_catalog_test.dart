@@ -10,7 +10,6 @@ import 'package:otzaria/library_update/mirror/library_mirror.dart';
 import 'package:otzaria/semantic_search/models/semantic_model_catalog.dart';
 import 'package:otzaria/semantic_search/models/semantic_model_identity.dart';
 import 'package:otzaria/semantic_search/models/semantic_paths.dart';
-import 'package:otzaria/semantic_search/models/semantic_update_frequency.dart';
 import 'package:otzaria/semantic_search/models/semantic_engine_models.dart';
 import 'package:otzaria/semantic_search/models/semantic_failure.dart';
 import 'package:otzaria/semantic_search/models/semantic_vectors_release.dart';
@@ -381,8 +380,7 @@ void main() {
       final store = SemanticCatalogStore(file, client);
       await store.refresh();
       final changed = jsonDecode(catalogue(revision: 2)) as Map;
-      ((changed['profiles'] as List).single
-              as Map)['vectorReleasePrefix'] =
+      ((changed['profiles'] as List).single as Map)['vectorReleasePrefix'] =
           'vectors-daas-p256-keyed-';
       client.value = jsonEncode(changed);
       await store.refresh();
@@ -675,7 +673,7 @@ void main() {
       expect(client.calls, 0);
       expect(backend.installRequests, isEmpty);
 
-      repo.scheduleVectorsUpdate();
+      unawaited(repo.updateVectorsWithLibrary());
       await repo.pendingJob;
       expect(client.calls, 1);
       expect(locator.lookups, [30]);
@@ -685,57 +683,49 @@ void main() {
     },
   );
 
-  for (final frequency in [
-    SemanticUpdateFrequency.manual,
-    SemanticUpdateFrequency.monthly,
-  ]) {
-    test(
-      'catalogue honours background frequency with the same library: $frequency',
-      () async {
-        installModelFiles(root);
-        final entry = SemanticModelCatalog.parse(catalogue()).preferred!;
-        final backend = FakeBackend()
-          ..vectors = installedV30
-          ..supportsLongLineWindows = true
-          ..installedIdentityDigest = '22' * 32;
-        final settings = FakeSettingsStore()
-          ..dataEnabled = true
-          ..updateFrequency = frequency
-          ..lastVectorsUpdate = DateTime.now();
-        final source = CatalogClient();
-        final repo = repository(
-          backend,
-          settings,
-          source,
-          FakeLocator(
-            releaseV30(
-              family: entry.family,
-              chunkingIdentity: entry.identity.chunkingIdentity,
-              identityDigest: '22' * 32,
-            ),
+  test(
+    'catalogue: without a library update the same library stays',
+    () async {
+      installModelFiles(root);
+      final entry = SemanticModelCatalog.parse(catalogue()).preferred!;
+      final backend = FakeBackend()
+        ..vectors = installedV30
+        ..supportsLongLineWindows = true
+        ..installedIdentityDigest = '22' * 32;
+      final settings = FakeSettingsStore()..dataEnabled = true;
+      final source = CatalogClient();
+      final repo = repository(
+        backend,
+        settings,
+        source,
+        FakeLocator(
+          releaseV30(
+            family: entry.family,
+            chunkingIdentity: entry.identity.chunkingIdentity,
+            identityDigest: '22' * 32,
           ),
-          FakeDownloads(),
-        );
+        ),
+        FakeDownloads(),
+      );
 
-        repo.scheduleVectorsUpdate();
-        await repo.pendingJob;
-        expect(source.calls, 0);
-        expect(backend.installRequests, isEmpty);
+      unawaited(repo.runJobWithoutLibraryUpdate());
+      await repo.pendingJob;
+      expect(source.calls, 0);
+      expect(backend.installRequests, isEmpty);
 
-        final cache = File('${root.path}/otzaria/semantic-model-catalog.json');
-        await SemanticCatalogStore(cache, CatalogClient()).refresh();
-        await repo.refresh();
-        repo.scheduleVectorsUpdate();
-        await repo.pendingJob;
-        expect(source.calls, 0);
-        expect(backend.installRequests, isEmpty);
+      final cache = File('${root.path}/otzaria/semantic-model-catalog.json');
+      await SemanticCatalogStore(cache, CatalogClient()).refresh();
+      await repo.refresh();
+      unawaited(repo.runJobWithoutLibraryUpdate());
+      await repo.pendingJob;
+      expect(source.calls, 0);
+      expect(backend.installRequests, isEmpty);
 
-        await repo.enableAndDownload();
-        expect(source.calls, 1);
-        expect(backend.vectors.modelFamilyId, entry.identity.familyId);
-      },
-    );
-  }
+      await repo.enableAndDownload();
+      expect(source.calls, 1);
+      expect(backend.vectors.modelFamilyId, entry.identity.familyId);
+    },
+  );
 
   test(
     'opening an enabled search does not start an update outside the updater',

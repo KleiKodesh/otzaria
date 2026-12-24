@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:otzaria/app_scope/external_activation_service.dart';
 import 'package:otzaria/bookmarks/bloc/bookmark_bloc.dart';
 import 'package:otzaria/bookmarks/repository/bookmark_repository.dart';
+import 'package:otzaria/core/messages/library_messages.dart';
 import 'package:otzaria/core/startup_timeline.dart';
 import 'package:otzaria/core/update_check_frequency.dart';
 import 'package:otzaria/data/constants/database_constants.dart';
@@ -91,11 +92,14 @@ class AppScopeProviders extends StatelessWidget {
                 downloader: StreamingPatchDownloader(),
               ),
               companionAssets: CompanionAssetsService(
-                // רק אחרי שהמשתמש הוריד את נתוני החיפוש החכם; אחרת לא עושה דבר.
+                // רק אחרי שהמשתמש הפעיל את החיפוש החכם; אחרת לא עושה דבר.
                 // באותו שלב של עדכון הספרייה: עדכון אחד אטומי.
-                scheduleSemanticVectorsUpdate: (tag) => SemanticSearchRepository
-                    .instance
-                    .updateVectorsWithLibrary(libraryTag: tag),
+                updateSemanticVectorsWithLibrary: (tag) async =>
+                    await SemanticSearchRepository.instance
+                            .updateVectorsWithLibrary(libraryTag: tag) ==
+                        null
+                    ? null
+                    : LibraryMessages.semanticVectorsUpdateFailed,
               ),
               isOfflineMode: () =>
                   Settings.getValue<bool>(SettingsRepository.keyOfflineMode) ??

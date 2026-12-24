@@ -18,7 +18,10 @@ extension SemanticKeyedUpdate on SemanticSearchRepository {
 
   /// One update of the keyed set over the network, at the user's update
   /// frequency (an explicit request always runs).
-  Future<void> _performKeyedJob(SemanticPaths paths, {required bool offline}) async {
+  Future<void> _performKeyedJob(
+    SemanticPaths paths, {
+    required bool offline,
+  }) async {
     final version = await _libraryVersion();
     if (version == null) {
       throw const SemanticFailure(SemanticFailureKind.libraryVersionUnknown);
@@ -36,20 +39,10 @@ extension SemanticKeyedUpdate on SemanticSearchRepository {
       }
       _vectors = installed;
     }
-    // At the user's update frequency, as every update of the set: a user who
-    // enabled smart search before gets the keyed set at the next due update,
-    // with no new question.
-    final updateDue =
-        _explicitUpdate ||
-        isSemanticRoutineUpdateDue(
-          frequency: _settings.updateFrequency,
-          lastUpdate: _settings.lastVectorsUpdate,
-          now: DateTime.now(),
-        );
-    if (!updateDue) return;
-    if (keyed && installed.libraryVersion == version && !_explicitUpdate) {
-      return;
-    }
+    // Only with a library update or the first enabling (_explicitUpdate), as
+    // every update of the set: a user who enabled smart search before gets
+    // the keyed set with the next library update, with no new question.
+    if (!_explicitUpdate) return;
     if (offline) return _skipOrThrow(SemanticFailureKind.offline);
     if (_onnxRuntimePath() == null) {
       throw const SemanticFailure(
@@ -59,9 +52,7 @@ extension SemanticKeyedUpdate on SemanticSearchRepository {
     }
     // Another set (Otzaria's OXV, or a damaged one) stays in place until
     // the keyed one beside it is complete.
-    final target = keyed || format == null
-        ? dir
-        : paths.keyedStagingDirectory;
+    final target = keyed || format == null ? dir : paths.keyedStagingDirectory;
     await SemanticSearchRepository._ensureOwnedOrAbsent(target);
     await markSemanticDirectory(target);
     final outcome = await _runSemanticUpdate(
@@ -86,9 +77,6 @@ extension SemanticKeyedUpdate on SemanticSearchRepository {
       // The open engine still serves the previous generation.
       await _closeSession();
     }
-    if (outcome.updated || outcome.unpublishedVersion == null) {
-      await _settings.setLastVectorsUpdate(DateTime.now());
-    }
   }
 
   /// One update of the keyed set from a mirror drive ([mirrorRoot], with
@@ -107,7 +95,6 @@ extension SemanticKeyedUpdate on SemanticSearchRepository {
     );
     if (outcome == null || !outcome.updated) return false;
     await _closeSession();
-    await _settings.setLastVectorsUpdate(DateTime.now());
     return true;
   }
 
@@ -204,7 +191,10 @@ extension SemanticKeyedUpdate on SemanticSearchRepository {
     } on SemanticSearchException catch (error) {
       throw _keyedFailure(error);
     }
-    _jobSteps = const [SemanticDownloadItem.vectors, SemanticDownloadItem.install];
+    _jobSteps = const [
+      SemanticDownloadItem.vectors,
+      SemanticDownloadItem.install,
+    ];
     _jobModelBytes = 0;
     _jobTotalBytes = 0;
     var cancelled = false;
@@ -227,7 +217,10 @@ extension SemanticKeyedUpdate on SemanticSearchRepository {
       );
     }
 
-    final timer = Timer.periodic(const Duration(milliseconds: 500), (_) => poll());
+    final timer = Timer.periodic(
+      const Duration(milliseconds: 500),
+      (_) => poll(),
+    );
     final client = HttpClient();
     try {
       if (hostHttp) {
@@ -312,7 +305,10 @@ extension SemanticKeyedUpdate on SemanticSearchRepository {
   ) async {
     try {
       Future<void> call() async {
-        final sent = await client.openUrl(request.method, Uri.parse(request.url));
+        final sent = await client.openUrl(
+          request.method,
+          Uri.parse(request.url),
+        );
         sent.followRedirects = request.followRedirects;
         for (final (name, value) in request.headers) {
           sent.headers.set(name, value);

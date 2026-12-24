@@ -22,6 +22,7 @@ void main() {
     _FakeDictionaryDownloader? dictionary,
     void Function()? invalidate,
     List<Uri>? requests,
+    Future<String?> Function(String? libraryTag)? vectors,
   }) => CompanionAssetsService(
     clientFactory: () => MockClient((r) async {
       requests?.add(r.url);
@@ -31,6 +32,7 @@ void main() {
     dictionaryFactory: () => dictionary ?? _FakeDictionaryDownloader(),
     biographiesFactory: _FakeBiographiesDownloader.new,
     invalidateExternalBooksCache: invalidate ?? () {},
+    updateSemanticVectorsWithLibrary: vectors,
   );
   group('קטלוג otzar-HB', () {
     test('קיים → בודק עדכון; עדכון בפועל מרענן את הקאש', () async {
@@ -88,6 +90,29 @@ void main() {
         await logAfterFailure(http.RequestAbortedException()),
         isNot(contains('update failed')),
       );
+    });
+  });
+
+  group('וקטורי החיפוש החכם עם עדכון הספרייה', () {
+    test('מתעדכנים באותו שלב, עם תג הספרייה, וההצלחה שקטה', () async {
+      final tags = <String?>[];
+      final failures = <String>[];
+      await service(
+        vectors: (tag) async {
+          tags.add(tag);
+          return null;
+        },
+      ).verifyAndUpdate(libraryReleaseTag: 'v44', onItemFailed: failures.add);
+      expect(tags, ['v44']);
+      expect(failures, isEmpty);
+    });
+
+    test('כשל מדווח למשתמש, ועדכון הספרייה לא נכשל', () async {
+      final failures = <String>[];
+      await service(
+        vectors: (_) async => 'vectors failed',
+      ).verifyAndUpdate(onItemFailed: failures.add);
+      expect(failures, ['vectors failed']);
     });
   });
 

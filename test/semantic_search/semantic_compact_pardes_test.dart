@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -201,7 +202,7 @@ void main() {
         modelReleases: releases,
         settings: FakeSettingsStore()..dataEnabled = true,
       );
-      repository.scheduleVectorsUpdate();
+      unawaited(repository.updateVectorsWithLibrary());
       await repository.pendingJob;
       expect(locator.candidates.single.map((c) => c.family), [family]);
       expect(downloads.urls, isEmpty);
@@ -232,7 +233,7 @@ void main() {
           modelReleases: releases,
           settings: FakeSettingsStore()..dataEnabled = true,
         );
-        repository.scheduleVectorsUpdate();
+        unawaited(repository.updateVectorsWithLibrary());
         await repository.pendingJob;
         expect(
           backend.installRequests.single.modelIdentityJson,
@@ -259,7 +260,7 @@ void main() {
           downloads.urls.where((url) => url.endsWith('document.fp32.onnx')),
           isEmpty,
         );
-        repository.scheduleVectorsUpdate();
+        unawaited(repository.updateVectorsWithLibrary());
         await repository.pendingJob;
         expect(backend.installRequests, hasLength(1));
         expect(repository.availability.phase, SemanticAvailabilityPhase.ready);

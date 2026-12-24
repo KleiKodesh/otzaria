@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -58,7 +59,7 @@ void main() {
           (await repository.refresh()).phase,
           SemanticAvailabilityPhase.needsDownload,
         );
-        repository.scheduleVectorsUpdate();
+        unawaited(repository.updateVectorsWithLibrary());
         await repository.pendingJob;
 
         expect(locator.lookups, [30]);
@@ -70,7 +71,7 @@ void main() {
         );
         expect(repository.availability.phase, SemanticAvailabilityPhase.ready);
 
-        repository.scheduleVectorsUpdate();
+        unawaited(repository.updateVectorsWithLibrary());
         await repository.pendingJob;
         expect(locator.lookups, [30]);
         await repository.ensureOpen();
@@ -102,7 +103,7 @@ void main() {
       settings: FakeSettingsStore()..dataEnabled = true,
     );
 
-    repository.scheduleVectorsUpdate();
+    unawaited(repository.updateVectorsWithLibrary());
     await repository.pendingJob;
 
     expect(locator.candidates.single.map((candidate) => candidate.family), [
@@ -148,7 +149,7 @@ void main() {
           throwsA(isA<SemanticFailure>()),
         );
 
-        repository.scheduleVectorsUpdate();
+        unawaited(repository.updateVectorsWithLibrary());
         await repository.pendingJob;
 
         expect(locator.lookups, [30]);
@@ -180,7 +181,7 @@ void main() {
     );
     await repository.ensureOpen();
 
-    repository.scheduleVectorsUpdate();
+    unawaited(repository.updateVectorsWithLibrary());
     await repository.pendingJob;
 
     final closed = backend.calls.indexOf('disable');

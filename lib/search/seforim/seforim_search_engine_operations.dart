@@ -295,10 +295,10 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
     return (segment, false, book?.key ?? 'id:$bookId');
   }
 
-  /// A personal PDF page's title as Otzaria 7.6.2 wrote it when the engine
-  /// gives none: `<title>, עמוד <page + 1>` ([page] 0-based). 7.6.2 put the
-  /// page's outline bookmark between them; the user index keeps no per-page
-  /// reference yet, so the bookmark is not shown.
+  /// A personal PDF page's title when the engine gives none (a document
+  /// indexed before its pages' references were kept, which the indexing run
+  /// gives now): Otzaria 7.6.2's `<title>, עמוד <page + 1>` ([page]
+  /// 0-based), without the page's bookmark.
   @visibleForTesting
   static String pdfPageReference(
     String reference, {

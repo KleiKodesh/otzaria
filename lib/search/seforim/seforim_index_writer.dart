@@ -219,7 +219,8 @@ class SeforimIndexWriteEngine implements IndexWriteEngine {
   }
 
   /// IndexingRepository.packPdfPages reversed: per page its reference and
-  /// text, UTF-8 back to back; [ends] the end of each.
+  /// text, UTF-8 back to back; [ends] the end of each. The reference is kept
+  /// with the page (the hit's title).
   static List<sdb.PdfPageText> unpackPdfPages(
     List<int> bytes,
     List<int> ends,
@@ -233,6 +234,12 @@ class SeforimIndexWriteEngine implements IndexWriteEngine {
         sdb.PdfPageText(
           pageIndexes[i],
           utf8.decode(bytes.sublist(refEnd, textEnd), allowMalformed: true),
+          // the page's title as Otzaria 7.6.2 shows it (title, bookmark,
+          // page): the engine returns it as the hit's reference
+          reference: utf8.decode(
+            bytes.sublist(at, refEnd),
+            allowMalformed: true,
+          ),
         ),
       );
       at = textEnd;

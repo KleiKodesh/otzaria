@@ -295,6 +295,21 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
     return (segment, false, book?.key ?? 'id:$bookId');
   }
 
+  /// A personal PDF page's title as Otzaria 7.6.2 wrote it when the engine
+  /// gives none: `<title>, עמוד <page + 1>` ([page] 0-based). 7.6.2 put the
+  /// page's outline bookmark between them; the user index keeps no per-page
+  /// reference yet, so the bookmark is not shown.
+  @visibleForTesting
+  static String pdfPageReference(
+    String reference, {
+    required bool isPdf,
+    required String title,
+    required int? page,
+  }) {
+    if (!isPdf || reference.isNotEmpty || page == null) return reference;
+    return '$title, עמוד ${page + 1}';
+  }
+
   /// A grouped hit's sibling opens as a hit does (a user PDF at its page).
   Future<MergedSibling> _sibling(sdb.GroupSibling x) async {
     final (segment, isPdf, key) = await _place(
@@ -305,7 +320,12 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
     );
     return MergedSibling(
       title: _catalog.of(x.bookId)?.book.title ?? x.bookTitle,
-      reference: x.reference,
+      reference: pdfPageReference(
+        x.reference,
+        isPdf: isPdf,
+        title: _catalog.of(x.bookId)?.book.title ?? x.bookTitle,
+        page: x.userSource?.locator,
+      ),
       id: BigInt.from(x.lineId),
       segment: BigInt.from(segment),
       isPdf: isPdf,
@@ -323,7 +343,12 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
     );
     return SearchResult(
       title: book?.book.title ?? h.bookTitle,
-      reference: h.reference,
+      reference: pdfPageReference(
+        h.reference,
+        isPdf: isPdf,
+        title: book?.book.title ?? h.bookTitle,
+        page: h.userSource?.locator,
+      ),
       text: snippetHtml(h),
       id: BigInt.from(h.lineId),
       segment: BigInt.from(segment),

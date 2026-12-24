@@ -46,4 +46,17 @@ void main() {
     );
     expect(SeforimSearchEngineOperations.lineRangesFor(catalog, null), isNull);
   });
+  test('a personal PDF page without a reference: title and page, as 7.6.2', () {
+    String ref(String r, {bool pdf = true, int? page = 4}) =>
+        SeforimSearchEngineOperations.pdfPageReference(
+          r,
+          isPdf: pdf,
+          title: 'ספר',
+          page: page,
+        );
+    expect(ref(''), 'ספר, עמוד 5');
+    expect(ref('פרק א'), 'פרק א');
+    expect(ref('', pdf: false), '');
+    expect(ref('', page: null), '');
+  });
 }

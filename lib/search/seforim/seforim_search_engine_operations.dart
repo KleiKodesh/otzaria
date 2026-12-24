@@ -395,8 +395,8 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
             : se.SnippetMatchMode.bestWindow,
         grouping: switch (r.grouping) {
           ResultGrouping.sameSection => sdb.Grouping.sameSection,
-          // identical-text grouping is not in the engine yet (roadmap G6): flat
-          ResultGrouping.identicalText => null,
+          // Otzaria 7.6.2's identical lines across books (its line hash)
+          ResultGrouping.identicalText => sdb.Grouping.identicalText,
           null => null,
         },
       )) {

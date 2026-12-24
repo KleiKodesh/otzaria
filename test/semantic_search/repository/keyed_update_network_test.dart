@@ -17,7 +17,8 @@ import 'package:otzaria/semantic_search/repository/semantic_catalog_store.dart';
 import 'package:otzaria/semantic_search/repository/semantic_search_repository.dart';
 import 'package:otzaria/utils/file/disk_free_space.dart';
 import 'package:otzaria_search/otzaria_search.dart';
-import 'package:otzaria_search/semantic_search.dart' show SemanticEngine;
+import 'package:otzaria_search/semantic_search.dart'
+    show HybridBookRows, SemanticBookNote, SemanticEngine;
 import 'package:path/path.dart' as p;
 
 import '../semantic_test_support.dart';
@@ -35,6 +36,11 @@ class _Host implements KeyedSemanticHost {
       null;
   @override
   Future<List<int>?> booksFor(List<String> facets) async => null;
+  @override
+  bool get mapMovedLines => true;
+  @override
+  Future<HybridBookRows> bookRows(int bookId) async =>
+      (rows: const <String>[], notes: const <SemanticBookNote>[]);
   @override
   Future<Map<int, String>> texts(List<int> lineIds) async => const {};
   @override

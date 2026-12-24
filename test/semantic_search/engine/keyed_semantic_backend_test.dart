@@ -17,6 +17,8 @@ import 'package:otzaria/semantic_search/models/semantic_failure.dart';
 import 'package:otzaria/semantic_search/models/semantic_plugin_types.dart';
 import 'package:otzaria/semantic_search/models/semantic_search_request.dart';
 import 'package:otzaria_search/otzaria_search.dart';
+import 'package:otzaria_search/semantic_search.dart'
+    show HybridBookRows, SemanticBookNote;
 
 class _Host implements KeyedSemanticHost {
   _Host(this._worker, this.lines, this.word);

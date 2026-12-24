@@ -149,8 +149,9 @@ class AppKeyedSemanticHost implements KeyedSemanticHost {
     final (lib, _) = await _b.library();
     final source = lib.source;
     final texts = Map.of(await source.lineTexts(lineIds));
-    if (source is LineNotesSource && source.hasNotes) {
-      final notes = await source.lineNoteRows(texts.keys);
+    // LineNotesSource is not a SeforimDataSource subtype: no promotion
+    if (source.hasNotes && source is LineNotesSource) {
+      final notes = await (source as LineNotesSource).lineNoteRows(texts.keys);
       for (final MapEntry(key: id, value: rows) in notes.entries) {
         final line = texts[id];
         if (line == null) continue;

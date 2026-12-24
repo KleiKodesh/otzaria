@@ -920,7 +920,7 @@ class SeforimBackend {
 
   /// Whether an open may build or update the library index now: automatic
   /// index updates on, or [allowIndexBuild] since the last build.
-  bool Function() buildAllowed = _defaultBuildAllowed;
+  late bool Function() buildAllowed = _defaultBuildAllowed;
 
   bool _defaultBuildAllowed() =>
       _consent || IndexUpdateMode.readStored().isAutomatic;

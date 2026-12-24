@@ -77,7 +77,7 @@ class DeferIndexing extends IndexingWorkEvent {
 
 /// אינדוקס כל הספרייה בבקשת המשתמש או בעלייה.
 class StartIndexing extends RunIndexing {
-  const StartIndexing(super.library, {super.onSettled});
+  const StartIndexing(super.library, {super.changedBooks, super.onSettled});
 }
 
 /// מחיקת האינדקס ואחריה אינדוקס מלא, באותו תור סדרתי — כדי שהאינדוקס

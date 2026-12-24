@@ -1449,8 +1449,12 @@ class MainWindowScreenState extends State<MainWindowScreen>
       return;
     }
 
-    final userDocuments = _indexingRepository
-        .unindexedUserDocumentsAfterRebuild(library);
+    final refeed = requiresManualReindex
+        ? (missing: const <Book>[], withoutReferences: const <Book>[])
+        : await _indexingRepository.userDocumentsToRefeed(library);
+    if (!mounted || !context.mounted) {
+      return;
+    }
     final pendingReconciliation = _pendingHiddenReconciliation(
       library,
       onSettled: _onStartupIndexingSettled,
@@ -1460,7 +1464,8 @@ class MainWindowScreenState extends State<MainWindowScreen>
       autoUpdateIndex: autoUpdateIndex,
       hasUnindexedBooks: hasUnindexedBooks,
       hasPendingHiddenReconciliation: pendingReconciliation != null,
-      hasUnindexedUserDocuments: userDocuments.isNotEmpty,
+      hasUnindexedUserDocuments:
+          refeed.missing.isNotEmpty || refeed.withoutReferences.isNotEmpty,
     );
 
     switch (decision) {
@@ -1496,7 +1501,12 @@ class MainWindowScreenState extends State<MainWindowScreen>
         _startupWorkGate.markIndexingDecisionResolved(expectIndexing: true);
         _tryStartDeferredStartupWork();
         context.read<IndexingBloc>().add(
-          StartIndexing(library, onSettled: _onStartupIndexingSettled),
+          StartIndexing(
+            library,
+            // PDFs put before their pages kept references: put again
+            changedBooks: refeed.withoutReferences,
+            onSettled: _onStartupIndexingSettled,
+          ),
         );
         return;
       case StartupIndexingDecision.refeedUserDocuments:
@@ -1505,7 +1515,9 @@ class MainWindowScreenState extends State<MainWindowScreen>
         context.read<IndexingBloc>().add(
           RunIndexing(
             library,
-            books: userDocuments,
+            books: refeed.missing,
+            // PDFs put before their pages kept references: put again
+            changedBooks: refeed.withoutReferences,
             onSettled: _onStartupIndexingSettled,
           ),
         );

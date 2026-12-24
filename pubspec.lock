@@ -1232,8 +1232,8 @@ packages:
     dependency: "direct main"
     description:
       path: otzaria
-      ref: "5b57b70a73fdfcab2d5fba345bb6c481414211cd"
-      resolved-ref: "5b57b70a73fdfcab2d5fba345bb6c481414211cd"
+      ref: "7132414361a0041f3711085d2328f164c04620ef"
+      resolved-ref: "7132414361a0041f3711085d2328f164c04620ef"
       url: "https://github.com/Otzaria/SeforimSearchEngine"
     source: git
     version: "0.3.1"

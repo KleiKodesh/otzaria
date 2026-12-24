@@ -2,7 +2,6 @@
 // builds the index on first run with progress, and maps the app's book
 // identities and facets onto the engine's book ids.
 import 'dart:async';
-import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:otzaria/search/utils/book_fingerprints.dart';
@@ -503,7 +502,7 @@ class SeforimBackend {
     }
     _libraryChanged = false;
     // the indexing run's own change: its update has the run's consent
-    _consent = true;
+    _commitConsent = true;
     unawaited(_reopenAfterDbChange(closeFirst: true));
   }
 
@@ -654,7 +653,7 @@ class SeforimBackend {
       }
       final dir = await indexDir();
       // the build, the per-book update and its repack follow the app's order
-      // (no resort after a library update)
+      // (the engine repacks an index numbered in another order)
       final order = await _appBookOrder();
       // the library index is built or updated only with the user's consent:
       // automatic index updates on, or an indexing run (Otzaria 7.6.2 built
@@ -713,7 +712,7 @@ class SeforimBackend {
           _build = null;
           build.ended.complete();
         }
-        _consent = false;
+        _commitConsent = false;
       } else if (SeforimLibrary.needsBuild(dir, options: indexOptions)) {
         indexNotBuilt = true;
         throw const SeforimIndexNotBuilt();
@@ -763,7 +762,6 @@ class SeforimBackend {
       }
       final BookCatalog catalog;
       try {
-        await _applyAppOrder(lib, dir, order);
         await _loadLexicons();
         catalog = await BookCatalog.load();
         catalog.attachUserDocuments(await lib.documents());
@@ -812,72 +810,6 @@ class SeforimBackend {
     ];
   }
 
-  /// The order the index follows, as app_order.stamp records it. Object.hashAll
-  /// is seeded per run: a stamp of it never matched (a resort every start).
-  @visibleForTesting
-  static String appOrderStamp(List<int> order) =>
-      '${order.length}:${stableOrderHash(order)}';
-
-  /// Whether a stamp says the index follows [order]. A stamp of earlier
-  /// builds carries the database fingerprint after it: still right for an
-  /// index the build found current.
-  @visibleForTesting
-  static bool stampMatches(String? stamp, List<int> order) {
-    if (stamp == null) return false;
-    final want = appOrderStamp(order);
-    return stamp == want || stamp.startsWith('$want:');
-  }
-
-  /// The engine's record of the order a build or update numbered the index
-  /// in (its payload's `order`), and that stamp for [order].
-  @visibleForTesting
-  static bool payloadFollows(
-    String? payload,
-    SeforimDataSource db,
-    List<int> order,
-  ) {
-    String? recorded;
-    try {
-      final j = payload == null ? null : jsonDecode(payload);
-      if (j is Map && j['order'] is String) recorded = j['order'] as String;
-    } catch (_) {}
-    if (recorded == null) return false;
-    return recorded ==
-        bookOrderStamp([
-          for (final b in indexBookOrder(db, order))
-            if (feedsBook(b, indexOptions.textParts)) b,
-        ]);
-  }
-
-  /// Puts the index in the app's own catalogue order (what the Rust engine got
-  /// through setBookOrder), so catalogue results come in the app's order. A
-  /// build or update given [order] numbers the index in it (the engine
-  /// records it): only stamped, no resort after a library update. An index in
-  /// another order (an older build, a new catalogue order) is re-sorted once.
-  Future<void> _applyAppOrder(
-    SeforimLibrary lib,
-    String dir,
-    List<int> order,
-  ) async {
-    final stamp = File(p.join(dir, 'app_order.stamp'));
-    final want = appOrderStamp(order);
-    final had = stamp.existsSync() ? stamp.readAsStringSync() : null;
-    if (payloadFollows((await lib.worker.info()).payload, lib.source, order)) {
-      if (had != want) stamp.writeAsStringSync(want);
-      return;
-    }
-    if (stampMatches(had, order)) return;
-    progress.value = const IndexBuildProgress(
-      IndexBuildStage.merging,
-      0,
-      0,
-      message: 'app order',
-    );
-    await lib.resort(order);
-    stamp.writeAsStringSync(want);
-    progress.value = null;
-  }
-
   Future<void> _loadLexicons() async {
     try {
       translations ??= TranslationLexicon.parse(
@@ -914,16 +846,24 @@ class SeforimBackend {
   /// indexing run, its commit's reopen): [allowIndexBuild].
   bool _consent = false;
 
+  /// An indexing run's commit changed library books: the reopen after it
+  /// applies them ([afterCommit]), also once the run itself has ended.
+  bool _commitConsent = false;
+
   /// An indexing run is about to read or write the index: the next open may
   /// build or update the library index even with automatic updates off.
   void allowIndexBuild() => _consent = true;
+
+  /// The indexing run ended: an open after it builds only with automatic
+  /// index updates on (or its commit's reopen, [afterCommit]).
+  void endIndexBuildConsent() => _consent = false;
 
   /// Whether an open may build or update the library index now: automatic
   /// index updates on, or [allowIndexBuild] since the last build.
   late bool Function() buildAllowed = _defaultBuildAllowed;
 
   bool _defaultBuildAllowed() =>
-      _consent || IndexUpdateMode.readStored().isAutomatic;
+      _consent || _commitConsent || IndexUpdateMode.readStored().isAutomatic;
 
   /// The last open found no usable library index and had no consent to
   /// build it ([SeforimIndexNotBuilt]).
@@ -1033,21 +973,4 @@ class _UserIndexOfBackend implements UserIndexStore {
     _backend.afterCommit();
     return n;
   }
-}
-
-/// FNV-1a over [ids] (64-bit, wrapping): the same value in every run, unlike
-/// [Object.hashAll], so a stamp made of it survives a restart.
-@visibleForTesting
-String stableOrderHash(List<int> ids) {
-  var h = 0xcbf29ce484222325;
-  for (final id in ids) {
-    var v = id;
-    for (var i = 0; i < 8; i++) {
-      h ^= v & 0xff;
-      h *= 0x100000001b3;
-      v >>= 8;
-    }
-  }
-  String hex32(int x) => x.toRadixString(16).padLeft(8, '0');
-  return hex32(h >>> 32) + hex32(h & 0xffffffff);
 }

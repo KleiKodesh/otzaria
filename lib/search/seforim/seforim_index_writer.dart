@@ -207,10 +207,12 @@ class SeforimIndexWriteEngine implements IndexWriteEngine {
     List<String>? extraFacets,
   }) async {
     final pages = unpackPdfPages(bytes, ends, pageIndexes);
+    // textHash: the pages as put, references included. Zero marks a PDF put
+    // without per-page references (or in lines): the change check re-puts it
     final stamp = SeforimStamp(
       _metadata(title: title, topics: topics, extraFacets: extraFacets),
       BigInt.zero,
-      BigInt.zero,
+      await _text(text: bytes),
     );
     final doc = sdb.UserDocuments.fromPdfPages(filePath, stamp.encode(), pages);
     if (doc.isEmpty) return 0; // no usable text: the app tries the sidecar, then marks it empty

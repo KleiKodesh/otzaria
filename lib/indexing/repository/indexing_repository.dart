@@ -498,26 +498,52 @@ class IndexingRepository {
         await SeforimBackend.instance.indexAwaitsConsent();
   }
 
-  /// The user's own documents (not library books) missing from the index,
-  /// when the engine recreated the user index in this run; empty otherwise.
-  /// Consumes the rebuild mark: asked once, at startup.
-  List<Book> unindexedUserDocumentsAfterRebuild(Library library) {
-    if (!_tantivyDataProvider.takeUserIndexRebuilt()) return const [];
-    return booksForIndexing(
+  /// The user's own documents (not library books) to put again at startup:
+  /// those missing from the index when the engine recreated the user index in
+  /// this run, and PDFs put before their pages kept references (stamp
+  /// textHash zero: they would show no page title). Restoring what was
+  /// indexed is not an update, so it runs with manual updates too. Consumes
+  /// the rebuild mark: asked once, at startup.
+  Future<({List<Book> missing, List<Book> withoutReferences})>
+  userDocumentsToRefeed(Library library) async {
+    const none = (missing: <Book>[], withoutReferences: <Book>[]);
+    final rebuilt = _tantivyDataProvider.takeUserIndexRebuilt();
+    final Set<String> unreferenced;
+    try {
+      unreferenced = {
+        for (final stamp in await (await _writer()).getBookStamps())
+          if (stamp.textHash == BigInt.zero) stamp.filePath,
+      };
+    } catch (e) {
+      debugPrint('refeed check: $e');
+      return none;
+    }
+    if (!rebuilt && unreferenced.isEmpty) return none;
+    final user =
+        booksForIndexing(
           library.getIndexableBooks(),
           includePdfBooks: true,
           hidden: hiddenStore.load(),
           library: library,
           mode: indexUpdateMode(),
-        )
-        .where(
-          (book) =>
-              !SeforimIndexWriteEngine.isLibraryKey(
-                BookIdentity.indexedFilePath(book),
-              ) &&
-              !isBookIndexed(book),
-        )
-        .toList();
+        ).where(
+          (book) => !SeforimIndexWriteEngine.isLibraryKey(
+            BookIdentity.indexedFilePath(book),
+          ),
+        );
+    return (
+      missing: [
+        if (rebuilt)
+          for (final book in user)
+            if (!isBookIndexed(book)) book,
+      ],
+      withoutReferences: [
+        for (final book in user)
+          if (book is PdfBook &&
+              unreferenced.contains(BookIdentity.indexedFilePath(book)))
+            book,
+      ],
+    );
   }
 
   /// האם קיימים ספרים בני-אינדוקס שאינם באינדקס. השוואה בזיכרון מול
@@ -615,8 +641,16 @@ class IndexingRepository {
       );
     }
     // an indexing run (automatic, or the user's) may build or update the
-    // library index
-    SeforimBackend.instance.allowIndexBuild();
+    // library index; a run of the user's own documents only (the startup
+    // refeed) may not
+    final libraryRun =
+        books == null ||
+        [...books, ...changedBooks].any(
+          (b) => SeforimIndexWriteEngine.isLibraryKey(
+            BookIdentity.indexedFilePath(b),
+          ),
+        );
+    if (libraryRun) SeforimBackend.instance.allowIndexBuild();
     final cancellationGeneration = _cancellationGeneration;
     final diagnostics = IndexingRunDiagnosticsCollector();
     _runStarted();
@@ -655,6 +689,8 @@ class IndexingRepository {
               diagnostics: diagnostics.snapshot(),
             );
     } finally {
+      // the run's consent ends with it (its commit's reopen has its own)
+      if (libraryRun) SeforimBackend.instance.endIndexBuildConsent();
       _runEnded();
     }
   }
@@ -3290,7 +3326,7 @@ class StampChangeDetector implements IndexChangeDetector {
         topics: _repository._bookTopics(book),
         extraFacets: _repository._bookExtraFacets(book),
       );
-      // חותם אפס מזהה PDF שאונדקס בשורות וצריך להיכתב מחדש בעמודים.
+      // חותם אפס מזהה PDF שאונדקס בשורות או בלי הפניות לעמודים: נכתב מחדש.
       if (book is PdfBook && stamp.textHash == BigInt.zero) {
         changed.add(book);
       } else if (stamp.metadataHash == BigInt.zero ||

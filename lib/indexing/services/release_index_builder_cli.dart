@@ -184,8 +184,9 @@ class ReleaseIndexBuilderCli {
     }
     DataRepository.instance.library = Future.value(library);
 
-    // The app's own open: builds the library index, then re-sorts it into the
-    // app's catalogue order (app_order.stamp), as on a user's first start.
+    // The app's own open: builds the library index in the app's catalogue
+    // order (the engine numbers it so and records it), as on a user's first
+    // start.
     log('בונה את אינדקס הספרייה...');
     SeforimBackend.migrateLegacyIndexes = false;
     final backend = SeforimBackend.instance;
@@ -282,9 +283,6 @@ class ReleaseIndexBuilderCli {
       options: SeforimBackend.indexOptions,
     )) {
       throw StateError('האינדקס נוצר, אך המנוע אינו פותח אותו כמות שהוא');
-    }
-    if (!File(p.join(libraryIndexPath, 'app_order.stamp')).existsSync()) {
-      throw StateError('האינדקס נוצר בלי app_order.stamp');
     }
   }
 

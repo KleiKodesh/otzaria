@@ -150,7 +150,6 @@ jobs:
           echo "INDEX BUILD exit=$code in $(( ($(date +%s) - start) / 60 )) min"
           [ "$code" = 0 ] || exit "$code"
           [ -f "$work/index/otzaria_index_meta.json" ] || { echo "::error::no otzaria_index_meta.json"; exit 1; }
-          [ -f "$work/index/library/app_order.stamp" ] || { echo "::error::no library/app_order.stamp"; exit 1; }
           [ ! -e "$work/index/user" ] || { echo "::error::a user index would ship"; exit 1; }
           cat "$work/index/otzaria_index_meta.json"; echo
           du -sh "$work/index"/*

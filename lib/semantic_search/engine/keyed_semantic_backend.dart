@@ -230,6 +230,11 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
   /// The app library's version, read once per library index generation.
   int? _libraryVersion;
   int _libraryVersionGeneration = -1;
+
+  /// The foundational books (Otzaria's `/base` facet), read once per library
+  /// index generation.
+  List<int> _foundational = const [];
+  int _foundationalGeneration = -1;
   final Map<String, _Session> _sessions = {};
 
   static const _snippetChars = 400;
@@ -535,7 +540,19 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
             ? HybridOrder.relevance
             : HybridOrder.books,
         plainFusion: true,
+        foundationalBooks: await _foundationalBooks(),
       ).withHostTexts();
+
+  /// The books whose lines get the foundational bonus, as Otzaria 7.6.2 adds
+  /// it to a line of a book with the `/base` facet.
+  Future<List<int>> _foundationalBooks() async {
+    final generation = host.generation;
+    if (generation != _foundationalGeneration) {
+      _foundational = await host.booksFor(const ['/base']) ?? const [];
+      _foundationalGeneration = generation;
+    }
+    return _foundational;
+  }
 
   Future<List<String?>> _hostTexts(List<int> ids) async {
     final t = await host.texts(ids);

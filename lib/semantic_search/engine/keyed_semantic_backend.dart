@@ -23,13 +23,15 @@ import 'package:otzaria/semantic_search/models/semantic_failure.dart';
 import 'package:otzaria/semantic_search/models/semantic_plugin_types.dart';
 import 'package:otzaria/semantic_search/models/semantic_search_request.dart';
 import 'package:otzaria/services/data_collection_service.dart';
+import 'package:otzaria/settings/engine/app_settings_store.dart';
+import 'package:otzaria/settings/engine/settings_repository.dart';
 import 'package:otzaria_search/async_search.dart' show SearchWorker;
 import 'package:otzaria_search/async_semantic.dart';
 import 'package:otzaria_search/otzaria_search.dart'
     show SearchCancelToken, SearchCancelledException, SearchOptions;
 import 'package:otzaria_search/semantic_search.dart';
 import 'package:otzaria_search/seforim_db.dart'
-    show LineNotesSource, SeforimSqlDb, rehydrateLineNotes;
+    show LineNote, LineNotesSource, SeforimSqlDb, rehydrateLineNotes;
 
 /// The one decision between the two semantic backends: true when [dir] holds
 /// a vector set in the engine's format (`keyed`). Anything else, a missing
@@ -83,6 +85,15 @@ abstract interface class KeyedSemanticHost {
 
   /// The version of the library the app reads (null: unknown).
   Future<int?> libraryVersion();
+
+  /// Otzaria's option ([SettingsRepository.keySemanticMapMovedLines], on by
+  /// default): while the open set is for another library version than the
+  /// app's, its lines are mapped to where they are in the library now.
+  bool get mapMovedLines;
+
+  /// Book [bookId] as the app's library holds it now: its rows (decoded,
+  /// lineIndex order) and footnote rows, for mapping the set's lines.
+  Future<HybridBookRows> bookRows(int bookId);
 
   /// The line ids at these (book id, line index) places (absent: unknown).
   Future<Map<(int, int), int>> lineIdsAt(List<(int, int)> places);
@@ -164,6 +175,37 @@ class AppKeyedSemanticHost implements KeyedSemanticHost {
   @override
   Future<int?> libraryVersion() async =>
       int.tryParse(await DataCollectionService().readLibraryVersion());
+
+  @override
+  bool get mapMovedLines =>
+      !Settings.isInitialized ||
+      (Settings.getValue<bool>(SettingsRepository.keySemanticMapMovedLines) ??
+          true);
+
+  @override
+  Future<HybridBookRows> bookRows(int bookId) async {
+    final (lib, _) = await _b.library();
+    final source = lib.source;
+    final lines = source.bookLines(bookId).toList();
+    var notes = const <SemanticBookNote>[];
+    // LineNotesSource is not a SeforimDataSource subtype: no promotion
+    if (source.hasNotes && source is LineNotesSource) {
+      final byLine = await (source as LineNotesSource).lineNoteRows([
+        for (final l in lines) l.id,
+      ]);
+      notes = [
+        for (final l in lines)
+          for (final LineNote n in byLine[l.id] ?? const <LineNote>[])
+            SemanticBookNote(
+              l.lineIndex,
+              n.charPos < 0 ? null : n.charPos,
+              n.hasMarker,
+              n.body,
+            ),
+      ];
+    }
+    return (rows: [for (final l in lines) l.text], notes: notes);
+  }
 
   @override
   Future<Map<(int, int), int>> lineIdsAt(List<(int, int)> places) async {
@@ -477,13 +519,22 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
     }
   }
 
-  /// Why the open set cannot serve the app's library, or null when it can.
+  /// Whether the open set is for another library version than the app's
+  /// (an unknown library version counts as another).
   ///
   /// A set names a hit by (book, line index) of the library version it was
   /// built for ([SemanticVectorsSummary.libraryVersion]); in another version
-  /// lines move, and the same place holds another line. Until the engine's
-  /// update brings the set to the app's version, the semantic side is off:
-  /// a wrong line is never shown as a hit.
+  /// lines may have moved. Search is never turned off for it (the engine only
+  /// reports the versions; what to do is the app's choice): with
+  /// [KeyedSemanticHost.mapMovedLines] (Otzaria's wish, on by default) the
+  /// engine maps each set line to where it is in the library now, before the
+  /// ranking, and leaves out a line whose text changed; off, the results keep
+  /// the set's numbering until the set is updated. Normally the two never
+  /// differ: a library update runs the set's update in the same step
+  /// ([SemanticSearchRepository.updateVectorsWithLibrary]).
+  Future<bool> _setBehind() async => await _versionMismatch() != null;
+
+  /// The versions as a sentence when they differ, else null.
   Future<String?> _versionMismatch() async {
     final set = _setVersion;
     if (set == null) return null;
@@ -567,12 +618,11 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
     SemanticRankingConfig? ranking,
   }) async {
     final started = Stopwatch()..start();
-    final mismatch = request.retrievalMode == SemanticRetrievalMode.lexicalOnly
-        ? null
-        : await _versionMismatch();
-    final vectors =
-        request.retrievalMode == SemanticRetrievalMode.lexicalOnly ||
-            mismatch != null
+    final relocate =
+        request.retrievalMode != SemanticRetrievalMode.lexicalOnly &&
+        host.mapMovedLines &&
+        await _setBehind();
+    final vectors = request.retrievalMode == SemanticRetrievalMode.lexicalOnly
         ? null
         : _engine;
     final worker = await host.worker();
@@ -584,7 +634,7 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
       kept = null;
       restarted = request.offset > 0;
     }
-    final hybrid = await _request(request);
+    final hybrid = (await _request(request)).withRelocateLines(relocate);
     final session =
         kept ??
         _Session(
@@ -593,6 +643,7 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
             hybrid,
             vectors: vectors,
             texts: _hostTexts,
+            bookRows: host.bookRows,
           ),
           host.generation,
           id ?? '',
@@ -616,7 +667,7 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
       final results = await _results(page.hits);
       final fellBack =
           request.retrievalMode != SemanticRetrievalMode.lexicalOnly &&
-          (!page.semanticAvailable || mismatch != null);
+          !page.semanticAvailable;
       final response = SemanticSearchResponse(
         results: results,
         totalCount: page.total,
@@ -625,8 +676,8 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
         countsAreExact: page.fullTextTotalExact,
         requestedMode: request.retrievalMode,
         executedMode: _executed(page.mode),
-        semanticAvailable: page.semanticAvailable && mismatch == null,
-        fallbackReason: mismatch ?? page.fallbackReason,
+        semanticAvailable: page.semanticAvailable,
+        fallbackReason: page.fallbackReason,
         fallbackKind: fellBack ? SemanticFailureKind.notReady : null,
         latencyMs: BigInt.from(started.elapsedMilliseconds),
         candidateWindowTruncated: page.fullTextCandidates < page.fullTextTotal,
@@ -794,9 +845,9 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
     required SemanticCancelHandle cancel,
   }) => _withSemanticToken(cancel, (t) async {
     final engine = await _open();
-    if (await _versionMismatch() case final reason?) {
-      throw SemanticFailure(SemanticFailureKind.notReady, reason);
-    }
+    // the set's lines mapped to the library's now (Otzaria's option), as in
+    // search; never turned off
+    final relocate = host.mapMovedLines && await _setBehind();
     List<int>? books = await host.booksFor(input.facets);
     if (input.bookPaths != null) {
       final only = <int>{
@@ -836,8 +887,48 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
       'max_candidates': input.maxCandidates,
       'rescore': input.rescore,
     }, cancel: t);
+    // (book, set line) -> line now, per book read once
+    final moved = <(int, int), int?>{};
+    Future<void> relocateAll(List<Map> raw) async {
+      final byBook = <int, Set<int>>{};
+      for (final h in raw) {
+        final place = (
+          (h['book_id'] as num).toInt(),
+          (h['line_index'] as num).toInt(),
+        );
+        if (!moved.containsKey(place)) {
+          (byBook[place.$1] ??= {}).add(place.$2);
+        }
+      }
+      for (final MapEntry(key: book, value: lines) in byBook.entries) {
+        final rows = await host.bookRows(book);
+        final set = lines.toList();
+        final now = await engine.relocate(
+          book,
+          set,
+          rows.rows,
+          notes: rows.notes,
+        );
+        for (var i = 0; i < set.length; i++) {
+          moved[(book, set[i])] = i < now.length ? now[i] : null;
+        }
+      }
+    }
+
     Future<List<SemanticNearestHit>> hitsOf(Object? list) async {
-      final raw = [for (final h in (list as List? ?? const [])) h as Map];
+      var raw = [for (final h in (list as List? ?? const [])) h as Map];
+      if (relocate) {
+        await relocateAll(raw);
+        raw = [
+          for (final h in raw)
+            if (moved[(
+                  (h['book_id'] as num).toInt(),
+                  (h['line_index'] as num).toInt(),
+                )]
+                case final now?)
+              {...h, 'line_index': now},
+        ];
+      }
       final at = await host.lineIdsAt([
         for (final h in raw)
           ((h['book_id'] as num).toInt(), (h['line_index'] as num).toInt()),

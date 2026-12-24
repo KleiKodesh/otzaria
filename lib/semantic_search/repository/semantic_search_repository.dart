@@ -484,6 +484,28 @@ class SemanticSearchRepository {
     unawaited(_runJob(userInitiated: false));
   }
 
+  /// עדכון נתוני החיפוש החכם כחלק מעדכון הספרייה, באותו שלב (עדכון אחד
+  /// אטומי): כשהחיפוש החכם מופעל, עדכון הספרייה ממתין לעדכון הווקטורים לגרסת
+  /// הספרייה החדשה, בלי קשר לתדירות העדכון ברקע. ספרייה שעודכנה בלי הווקטורים
+  /// שלה היא עדכון שגוי; מיפוי שורות שזזו (keySemanticMapMovedLines) הוא רק
+  /// רשת ביטחון למקרה שהעדכון נכשל או נעצר. לא פועל בלי הורדה קודמת, אחרי
+  /// עצירה ידנית או בהעברת ספרייה. כשל אינו מכשיל את עדכון הספרייה (נרשם ביומן).
+  Future<void> updateVectorsWithLibrary({String? libraryTag}) async {
+    try {
+      if (!_settings.dataEnabled ||
+          _settings.downloadPaused ||
+          _moveInProgress) {
+        return;
+      }
+    } catch (error, stackTrace) {
+      _log('updateVectorsWithLibrary', error, stackTrace);
+      return;
+    }
+    if (libraryTag != null) _libraryTagHint = libraryTag;
+    _explicitUpdate = true;
+    await _runJob(userInitiated: false);
+  }
+
   /// מסתיים כשההורדה או ההתקנה שרצות מסתיימות.
   @visibleForTesting
   Future<void> get pendingJob => _job ?? Future.value();

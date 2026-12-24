@@ -57,6 +57,23 @@ class _Host implements KeyedSemanticHost {
   @override
   Future<int?> libraryVersion() async => version;
 
+  /// Otzaria's option: map the set's lines while the versions differ.
+  @override
+  bool mapMovedLines = true;
+
+  /// Books whose rows were read (the option at work).
+  final rowsRead = <int>[];
+
+  @override
+  Future<HybridBookRows> bookRows(int bookId) async {
+    rowsRead.add(bookId);
+    final book = [
+      for (final l in lines.values)
+        if (l.$1 == bookId) l,
+    ]..sort((a, b) => a.$2.compareTo(b.$2));
+    return (rows: [for (final l in book) l.$3], notes: const <SemanticBookNote>[]);
+  }
+
   @override
   Future<Map<(int, int), int>> lineIdsAt(List<(int, int)> places) async {
     final want = places.toSet();
@@ -326,7 +343,7 @@ void main() {
   );
 
   test(
-    'a library at another version than the set: no semantic hit, no wrong line',
+    'a library at another version than the set: search stays on, lines mapped (an option)',
     () async {
       final backend = KeyedSemanticBackend(host);
       await backend.open(
@@ -343,8 +360,19 @@ void main() {
             limit: 10,
             retrievalMode: mode,
           );
+      List<(String, int, SemanticResultSource)> places(
+        SemanticSearchResponse r,
+      ) => [for (final x in r.results) (x.filePath, x.segment.toInt(), x.source)];
+      final point = SemanticNearestInput(
+        points: [SemanticPoint(text: query, asPassage: false)],
+        topK: 5,
+        facets: const [],
+        exclude: const [],
+        pool: SemanticPool.best,
+        maxCandidates: 50,
+        rescore: false,
+      );
       try {
-        // at the set's version the semantic side serves
         final same = (await backend.search(
           request(SemanticRetrievalMode.hybrid),
           cancel: SemanticCancelHandle(),
@@ -354,65 +382,49 @@ void main() {
           same.results.any((r) => r.source != SemanticResultSource.lexical),
           isTrue,
         );
+        final sameNear = await backend.nearest(
+          point,
+          cancel: SemanticCancelHandle(),
+        );
+        expect(host.rowsRead, isEmpty, reason: 'same version: nothing mapped');
 
-        // the library moved on (its lines may have moved): the semantic side
-        // is off until the set is updated, the full-text side still serves
+        // the library's version moved on (its lines did not): the semantic
+        // side still serves; with the option the set's lines are mapped by
+        // the books' rows, to the same places here
         host.version = libraryVersion + 1;
         host.generation++;
-        final moved = (await backend.search(
-          request(SemanticRetrievalMode.hybrid),
-          cancel: SemanticCancelHandle(),
-        )).response;
-        expect(moved.semanticAvailable, isFalse);
-        expect(moved.fallbackKind, SemanticFailureKind.notReady);
-        expect(moved.fallbackReason, contains('${libraryVersion + 1}'));
-        expect(moved.executedMode, SemanticExecutedMode.lexicalOnly);
-        expect(moved.results, isNotEmpty);
-        expect(
-          moved.results.every((r) => r.source == SemanticResultSource.lexical),
-          isTrue,
-        );
-        final semanticOnly = (await backend.search(
-          request(SemanticRetrievalMode.semanticOnly),
-          cancel: SemanticCancelHandle(),
-        )).response;
-        expect(
-          semanticOnly.results.where(
-            (r) => r.source != SemanticResultSource.lexical,
-          ),
-          isEmpty,
-        );
-        await expectLater(
-          backend.nearest(
-            SemanticNearestInput(
-              points: [SemanticPoint(text: query, asPassage: false)],
-              topK: 5,
-              facets: const [],
-              exclude: const [],
-              pool: SemanticPool.best,
-              maxCandidates: 50,
-              rescore: false,
-            ),
+        for (final map in [true, false]) {
+          host.mapMovedLines = map;
+          host.rowsRead.clear();
+          final moved = (await backend.search(
+            request(SemanticRetrievalMode.hybrid),
             cancel: SemanticCancelHandle(),
-          ),
-          throwsA(
-            isA<SemanticFailure>().having(
-              (f) => f.kind,
-              'kind',
-              SemanticFailureKind.notReady,
-            ),
-          ),
-        );
-        // an unknown library version is not the set's either
+          )).response;
+          expect(moved.semanticAvailable, isTrue);
+          expect(moved.fallbackKind, isNull);
+          expect(moved.executedMode, SemanticExecutedMode.hybrid);
+          expect(places(moved), places(same), reason: 'map: $map');
+          final near = await backend.nearest(
+            point,
+            cancel: SemanticCancelHandle(),
+          );
+          expect(
+            [for (final h in near.hits) (h.filePath, h.segment)],
+            [for (final h in sameNear.hits) (h.filePath, h.segment)],
+          );
+          expect(host.rowsRead.isNotEmpty, map, reason: 'map: $map');
+        }
+        // an unknown library version: search stays on too
         host.version = null;
         host.generation++;
         final unknown = (await backend.search(
           request(SemanticRetrievalMode.hybrid),
           cancel: SemanticCancelHandle(),
         )).response;
-        expect(unknown.semanticAvailable, isFalse);
+        expect(unknown.semanticAvailable, isTrue);
       } finally {
         host.version = libraryVersion;
+        host.mapMovedLines = true;
         host.generation++;
         await backend.disable();
       }

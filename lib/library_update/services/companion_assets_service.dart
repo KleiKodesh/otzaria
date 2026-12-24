@@ -4,6 +4,7 @@ import 'package:otzaria/core/error_log_file.dart';
 import 'package:otzaria/core/messages/common_messages.dart';
 import 'package:otzaria/core/messages/library_messages.dart';
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -91,7 +92,7 @@ class CompanionAssetsService {
   final BiographiesDownloader Function() _biographiesFactory;
   final int maxExtractedBytes;
   final VoidCallback _invalidateExternalBooksCache;
-  final void Function(String? libraryTag)? _scheduleSemanticVectorsUpdate;
+  final FutureOr<void> Function(String? libraryTag)? _scheduleSemanticVectorsUpdate;
   final CompanionItemGate? _itemGate;
   final CompanionSemanticVectorsRun? _semanticVectorsFromMirror;
 
@@ -207,9 +208,10 @@ class CompanionAssetsService {
       }
     }
 
-    // וקטורי החיפוש הסמנטי (~1.6GB) יורדים ברקע, מחוץ למד ההתקדמות של העדכון.
+    // וקטורי החיפוש החכם מתעדכנים באותו שלב של עדכון הספרייה (עדכון אחד אטומי):
+    // ספרייה בלי הווקטורים של גרסתה היא עדכון שגוי. ממתינים לסיום.
     try {
-      _scheduleSemanticVectorsUpdate?.call(libraryReleaseTag);
+      await _scheduleSemanticVectorsUpdate?.call(libraryReleaseTag);
     } catch (e, st) {
       logUpdateIssue(
         'Companion assets: semantic vectors schedule failed',

@@ -91,10 +91,11 @@ class AppScopeProviders extends StatelessWidget {
                 downloader: StreamingPatchDownloader(),
               ),
               companionAssets: CompanionAssetsService(
-                // רק אחרי שהמשתמש הוריד את נתוני החיפוש הסמנטי; אחרת לא עושה דבר.
+                // רק אחרי שהמשתמש הוריד את נתוני החיפוש החכם; אחרת לא עושה דבר.
+                // באותו שלב של עדכון הספרייה: עדכון אחד אטומי.
                 scheduleSemanticVectorsUpdate: (tag) => SemanticSearchRepository
                     .instance
-                    .scheduleVectorsUpdate(libraryTag: tag),
+                    .updateVectorsWithLibrary(libraryTag: tag),
               ),
               isOfflineMode: () =>
                   Settings.getValue<bool>(SettingsRepository.keyOfflineMode) ??

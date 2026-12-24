@@ -152,6 +152,11 @@ class SettingsRepository {
   /// מועד ההתקנה המוצלחת האחרונה של וקטורי החיפוש החכם (ISO-8601).
   static const String keySemanticLastVectorsUpdate =
       'key-semantic-last-vectors-update';
+
+  /// חיפוש חכם: כשנתוני החיפוש (הווקטורים) הם של גרסת ספרייה אחרת מזו שבמחשב,
+  /// השורות שהם מצביעים עליהן ממופות למקומן בספרייה הנוכחית (ברירת מחדל: פעיל,
+  /// כבקשת אוצריא). כבוי: התוצאות במספור של גרסת הנתונים. החיפוש לעולם אינו נכבה.
+  static const String keySemanticMapMovedLines = 'key-semantic-map-moved-lines';
   static const String keyLibraryPath = 'key-library-path';
   static const String keyIndexPath = 'key-index-path';
   static const String keyDatabasesPath = 'key-databases-path';

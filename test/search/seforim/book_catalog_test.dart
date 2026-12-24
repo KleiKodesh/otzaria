@@ -1,8 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/models/books.dart';
+import 'package:otzaria/search/models/search_engine_types.dart';
 import 'package:otzaria/search/seforim/seforim_backend.dart';
-import 'package:otzaria_search/seforim_db.dart'
-    show UserDocumentInfo, noteIdBase;
+import 'package:otzaria/search/seforim/seforim_search_engine_operations.dart';
+import 'package:otzaria_search/seforim_db.dart' show noteIdBase;
 
 /// A period and an author narrow the books together (Y-PLONI, issue 53:
 /// 792 results instead of 12 when they were OR-ed); values of one dimension
@@ -34,20 +35,15 @@ void main() {
     expect(BookCatalog.dimensionKindOf('/author/א'), '/author');
     expect(BookCatalog.dimensionKindOf('/base'), '/base');
   });
-  test('an in-book range searches only its book', () {
+  test('an in-book range: the engine line ranges of its book', () {
     expect(catalog.booksOfKeys({'id:3'}), [3, noteIdBase + 3]);
+    expect(
+      SeforimSearchEngineOperations.lineRangesFor(catalog, const [
+        BookLineRange(filePath: 'id:3', start: 10, end: 20),
+        BookLineRange(filePath: 'id:4', start: 5),
+      ]),
+      [(3, 10, 19), (4, 5, 0x7fffffff)],
+    );
+    expect(SeforimSearchEngineOperations.lineRangesFor(catalog, null), isNull);
   });
-  test(
-    'a personal document stored without its leading slash finds its book',
-    () {
-      final pdf = CatalogBook(TextBook(title: 'p'), '/home/u/a.pdf', const [
-        '/p',
-      ]);
-      final c = BookCatalog({}, {'/home/u/a.pdf': pdf});
-      c.attachUserDocuments(const [
-        UserDocumentInfo(key: 'home/u/a.pdf', stamp: '', bookId: 7, lines: 1),
-      ]);
-      expect(c.of(7), same(pdf));
-    },
-  );
 }

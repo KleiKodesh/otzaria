@@ -5,6 +5,8 @@
 // the engine's located window.
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'package:otzaria/search/models/search_engine_types.dart';
 import 'package:otzaria/search/models/search_match_policy.dart'
     show SearchQuerySemantics;
@@ -68,22 +70,26 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
   /// 0..2 (Otzaria's `_fuzzyDistance`, kMaxFuzzyDistance = 2).
   static int fuzzyDistanceOf(int distance) => distance.clamp(0, 2).toInt();
 
-  /// Otzaria 7.6.2 continues a match onto the next line
-  /// (continuesToNextLine), except in fuzzy search, any order, vocalized
-  /// search and the paragraph / section scopes (Y-PLONI, issue 53).
-  /// Interim: the engine's Otzaria profile takes this rule over.
-  static bool crossLineFor(SearchEngineRequest r, tr.SearchMode mode) {
-    if (mode == tr.SearchMode.fuzzy) return false;
-    if (r.anyOrder || r.matchNikud || r.matchTaamim) return false;
-    for (final o in r.searchOptions.values) {
-      if (o[tr.OtzariaOption.nikud] == true ||
-          o[tr.OtzariaOption.teamim] == true) {
-        return false;
-      }
-    }
-    return mode != tr.SearchMode.advanced ||
-        r.scope == SearchScope.wordDistance;
+  /// The app's in-book ranges (book key, lines `start` up to `end`, end
+  /// excluded, null = to the book's end) as the engine's inclusive
+  /// `(bookId, firstLineIndex, lastLineIndex)`: the library book or the
+  /// user document of that key.
+  @visibleForTesting
+  static List<(int, int, int)>? lineRangesFor(
+    BookCatalog catalog,
+    List<BookLineRange>? ranges,
+  ) {
+    if (ranges == null) return null;
+    return [
+      for (final x in ranges)
+        for (final id in catalog.booksOfKeys({x.filePath}))
+          if (!sdb.isVirtualId(id))
+            (id, x.start, x.end == null ? _lastLine : x.end! - 1),
+    ];
   }
+
+  /// "To the book's end" for an open range.
+  static const _lastLine = 0x7fffffff;
 
   se.SearchOptions options(SearchEngineRequest r, {bool forceExact = false}) {
     final mode = forceExact
@@ -119,6 +125,19 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
       },
       negativeWordOptions: wordOptions(r.negativeSearchOptions),
       negativeAlternativeWords: r.negativeAlternativeWords,
+      negativeCustomSpacing: _spacing(r.negativeCustomSpacing),
+      // the positive scope (advanced mode): a distance, the whole line, or
+      // the whole section; the profile also decides cross-line matching
+      scope: mode != tr.SearchMode.advanced
+          ? tr.ProximityScope.wordDistance
+          : switch (r.scope) {
+              SearchScope.wordDistance => tr.ProximityScope.wordDistance,
+              SearchScope.sameParagraph => tr.ProximityScope.sameParagraph,
+              SearchScope.sameSection => tr.ProximityScope.sameSection,
+            },
+      // an in-book search: the engine resolves the book's lines, so the
+      // limit and paging count only lines in range
+      lineRanges: lineRangesFor(_catalog, r.lineRanges),
       // nikud / te'amim as typed: vocalized walks on the keep-marks index
       marksIndex: SeforimBackend.indexOptions.keepMarks,
       positionsIndex: SeforimBackend.indexOptions.positions,
@@ -134,20 +153,14 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
           : null,
     );
     final o = t.toOptions();
-    // the positive scope: the whole line, or the whole section
-    if (mode == tr.SearchMode.advanced && r.scope != SearchScope.wordDistance) {
-      o.proximity = null;
-      o.sameSection = r.scope == SearchScope.sameSection;
+    // hidden library books stay out of the search (Otzaria drops them from
+    // its index); an in-book search has its line ranges instead
+    if (r.lineRanges == null) {
+      o.books = _catalog.booksFor(
+        r.facets,
+        hidden: const HiddenLibraryStore().load(),
+      );
     }
-    // hidden library books stay out of the search (Otzaria drops them from its index)
-    // an in-book search: that book only (its lines filtered on the host)
-    o.books = r.lineRanges != null
-        ? _catalog.booksOfKeys({for (final x in r.lineRanges!) x.filePath})
-        : _catalog.booksFor(
-            r.facets,
-            hidden: const HiddenLibraryStore().load(),
-          );
-    o.crossLine = crossLineFor(r, mode);
     switch (r.order) {
       case ResultsOrder.relevance:
         o.order = se.ResultsOrder.relevance;
@@ -345,18 +358,13 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
   }) async* {
     final token = _token(r);
     final o = options(r, forceExact: forceExact);
-    // an in-book range: the hits outside it are dropped here, so the limit
-    // counts the kept hits (the engine's limit came before the filter)
-    final ranges = r.lineRanges;
-    var left = ranges == null || r.limit <= 0 ? -1 : r.limit;
-    var skip = ranges == null ? 0 : r.offset;
     try {
       await for (final page in _lib.search(
         o,
         cancel: token,
         pageSize: chunkSize <= 0 ? 50 : chunkSize,
-        offset: ranges == null ? r.offset : 0,
-        limit: ranges == null ? r.limit : 0,
+        offset: r.offset,
+        limit: r.limit,
         withCounts: withCounts,
         matchMode: tr.isRegexSearch(o)
             ? se.SnippetMatchMode.allMatches
@@ -370,25 +378,7 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
       )) {
         SeforimHighlight.addTerms(r.query, page.terms);
         final c = page.counts;
-        // an in-book search of a section: the book's hits inside its lines
-        var hits = ranges == null
-            ? page.results
-            : [
-                for (final h in page.results)
-                  if (ranges.any(
-                    (x) => x.contains(
-                      _catalog.of(h.bookId)?.key ?? '',
-                      h.lineIndex,
-                    ),
-                  ))
-                    h,
-              ];
-        if (skip > 0) {
-          final n = skip < hits.length ? skip : hits.length;
-          hits = hits.sublist(n);
-          skip -= n;
-        }
-        if (left >= 0 && hits.length > left) hits = hits.sublist(0, left);
+        final hits = page.results;
         if (hits.isNotEmpty) {
           yield (
             SearchStreamUpdate(
@@ -397,11 +387,6 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
             ),
             hits,
           );
-        }
-        if (left > 0) {
-          left -= hits.length;
-          // the totals still come at the end when they were asked for
-          if (left == 0 && !withCounts) return;
         }
         if (c != null) {
           yield (

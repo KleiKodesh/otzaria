@@ -2,6 +2,7 @@
 // builds the index on first run with progress, and maps the app's book
 // identities and facets onto the engine's book ids.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:otzaria/search/utils/book_fingerprints.dart';
@@ -35,6 +36,7 @@ import 'package:otzaria_search/otzaria_search.dart'
         isEngineBusy;
 
 import 'package:otzaria_search/acronym_lexicon.dart';
+
 import 'app_seforim_db.dart';
 import 'seforim_index_writer.dart';
 
@@ -148,19 +150,12 @@ class BookCatalog {
       });
   }
 
-  /// Maps the user index's documents to the app's books by key.
-  /// Interim: the user index stores keys through normalizeUserPath, which
-  /// drops a POSIX path's leading '/' (a personal PDF found no book on
-  /// macOS / Linux): keys are matched the same way.
+  /// Maps the user index's documents to the app's books by key (the engine
+  /// keeps a POSIX path's root, also for keys stored before it did).
   void attachUserDocuments(List<UserDocumentInfo> docs) {
     byUserBookId.clear();
-    final byNormalKey = {
-      for (final e in byKey.entries) normalizeUserPath(e.key): e.value,
-    };
     for (final d in docs) {
-      if (byKey[d.key] ?? byNormalKey[normalizeUserPath(d.key)] case final b?) {
-        byUserBookId[d.bookId] = b;
-      }
+      if (byKey[d.key] case final b?) byUserBookId[d.bookId] = b;
     }
   }
 
@@ -645,6 +640,9 @@ class SeforimBackend {
         foreignLeft = false;
       }
       final dir = await indexDir();
+      // the build, the per-book update and its repack follow the app's order
+      // (no resort after a library update)
+      final order = await _appBookOrder();
       // the engine reports nothing while it prepares the build
       progress.value = const IndexBuildProgress(IndexBuildStage.indexing, 0, 0);
       List<int>? bookEnds;
@@ -664,6 +662,10 @@ class SeforimBackend {
           dir,
           options: indexOptions,
           cancel: build.cancel.future,
+          bookOrder: order,
+          // the user's economy mode: one writer thread at background priority
+          threads: economyIndexing ? economyIndexingThreads : 0,
+          lowPriority: economyIndexing,
         )) {
           progress.value = p;
           if (p.stage == IndexBuildStage.indexing && p.total > 0) {
@@ -732,7 +734,7 @@ class SeforimBackend {
       }
       final BookCatalog catalog;
       try {
-        await _applyAppOrder(lib, dir);
+        await _applyAppOrder(lib, dir, order);
         await _loadLexicons();
         catalog = await BookCatalog.load();
         catalog.attachUserDocuments(await lib.documents());
@@ -756,11 +758,9 @@ class SeforimBackend {
     }
   }
 
-  /// The app's own catalogue order (IndexingRepository.buildBookOrder, what
-  /// the Rust engine gets through setBookOrder) differs from seforim.db's:
-  /// the index is re-sorted into it once (one merge, stamped), so catalogue
-  /// results come in the app's order. Also takes the generation order.
-  Future<void> _applyAppOrder(SeforimLibrary lib, String dir) async {
+  /// The app's catalogue order as engine book ids (each book, then its notes
+  /// book), and the generation order it also gives.
+  Future<List<int>> _appBookOrder() async {
     final entries = await IndexingRepository.buildBookOrder(
       await DataRepository.instance.library,
     );
@@ -778,15 +778,66 @@ class SeforimBackend {
       (a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2),
     );
     generations = gens;
-    final order = [
+    return [
       for (final (_, id) in byOrder) ...[id, noteIdBase + id],
     ];
+  }
+
+  /// The order the index follows, as app_order.stamp records it. Object.hashAll
+  /// is seeded per run: a stamp of it never matched (a resort every start).
+  @visibleForTesting
+  static String appOrderStamp(List<int> order) =>
+      '${order.length}:${stableOrderHash(order)}';
+
+  /// Whether a stamp says the index follows [order]. A stamp of earlier
+  /// builds carries the database fingerprint after it: still right for an
+  /// index the build found current.
+  @visibleForTesting
+  static bool stampMatches(String? stamp, List<int> order) {
+    if (stamp == null) return false;
+    final want = appOrderStamp(order);
+    return stamp == want || stamp.startsWith('$want:');
+  }
+
+  /// The engine's record of the order a build or update numbered the index
+  /// in (its payload's `order`), and that stamp for [order].
+  @visibleForTesting
+  static bool payloadFollows(
+    String? payload,
+    SeforimDataSource db,
+    List<int> order,
+  ) {
+    String? recorded;
+    try {
+      final j = payload == null ? null : jsonDecode(payload);
+      if (j is Map && j['order'] is String) recorded = j['order'] as String;
+    } catch (_) {}
+    if (recorded == null) return false;
+    return recorded ==
+        bookOrderStamp([
+          for (final b in indexBookOrder(db, order))
+            if (feedsBook(b, indexOptions.textParts)) b,
+        ]);
+  }
+
+  /// Puts the index in the app's own catalogue order (what the Rust engine got
+  /// through setBookOrder), so catalogue results come in the app's order. A
+  /// build or update given [order] numbers the index in it (the engine
+  /// records it): only stamped, no resort after a library update. An index in
+  /// another order (an older build, a new catalogue order) is re-sorted once.
+  Future<void> _applyAppOrder(
+    SeforimLibrary lib,
+    String dir,
+    List<int> order,
+  ) async {
     final stamp = File(p.join(dir, 'app_order.stamp'));
-    // Object.hashAll is seeded per run: a stamp of it never matched, so every
-    // start re-sorted the whole index (minutes before the first search).
-    final want =
-        '${order.length}:${stableOrderHash(order)}:${lib.source.fingerprint()}';
-    if (stamp.existsSync() && stamp.readAsStringSync() == want) return;
+    final want = appOrderStamp(order);
+    final had = stamp.existsSync() ? stamp.readAsStringSync() : null;
+    if (payloadFollows((await lib.worker.info()).payload, lib.source, order)) {
+      if (had != want) stamp.writeAsStringSync(want);
+      return;
+    }
+    if (stampMatches(had, order)) return;
     progress.value = const IndexBuildProgress(
       IndexBuildStage.merging,
       0,

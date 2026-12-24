@@ -126,6 +126,9 @@ abstract class LibraryMessages {
   static String categoryOrBookNotFound(List<String> names) =>
       'הקטגוריה או הספר "${names.join('", "')}" לא נמצאו';
 
+  /// The search index is not built and automatic index updates are off.
+  static const String searchIndexNotBuilt =
+      'אינדקס החיפוש עדיין לא נבנה. אפשר לבנות אותו בהגדרות האינדקס.';
   static const String searchError = 'אירעה שגיאה בעת החיפוש';
 
   static const String loadMoreResultsError = 'אירעה שגיאה בטעינת תוצאות נוספות';

@@ -28,7 +28,6 @@ import 'package:otzaria/theme/search_highlight_css.dart';
 import 'package:otzaria/search/utils/literal_search_pattern.dart'
     show LiteralEdgeCheck, isOverlongSearchQuery, literalEdgeCheck;
 import 'package:otzaria/search/utils/user_regex_query.dart';
-import 'package:otzaria/search/seforim/seforim_highlight.dart';
 
 export 'find_ref_text_matching.dart';
 
@@ -1902,9 +1901,6 @@ List<List<int>> computeHighlightRanges(
   bool isSearchResultLine = false,
   bool partialWordMatch = false,
 }) {
-  // seforim-engine branch: the words the engine matched (phase 2)
-  final engine = SeforimHighlight.rangesFor(data, searchQuery);
-  if (engine != null) return engine;
   final matches = _computeHighlightMatches(
     data,
     searchQuery,
@@ -1941,9 +1937,6 @@ List<List<int>> computeHighlightSpans(
   bool isSearchResultLine = false,
   bool partialWordMatch = false,
 }) {
-  // seforim-engine branch: the words the engine matched (phase 2)
-  final engine = SeforimHighlight.rangesFor(data, searchQuery);
-  if (engine != null) return engine;
   // שורת תוצאה ב"בכל סדר" מודגשת מילה-מילה; כאן נדרש הרצף שהמתאם מצא.
   final anyOrderPhrase =
       matchPolicy.anyOrder &&

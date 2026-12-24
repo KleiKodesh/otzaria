@@ -16,6 +16,7 @@ import 'package:otzaria/data/book_identity.dart';
 import 'package:otzaria/data/constants/database_constants.dart';
 import 'package:otzaria/data/data_providers/tantivy_data_provider.dart';
 import 'package:otzaria/data/repository/data_repository.dart';
+import 'package:otzaria/indexing/models/index_update_mode.dart';
 import 'package:otzaria/indexing/repository/indexing_repository.dart';
 import 'package:otzaria/indexing/utils/book_facet_metadata_cache.dart';
 import 'package:otzaria/library/hidden/hidden_library_selection.dart';
@@ -283,6 +284,16 @@ int _booksBefore(List<int> ends, int position) {
   return lo;
 }
 
+/// The library index is missing and automatic index updates are off: it is
+/// built only when the user asks (an indexing run).
+class SeforimIndexNotBuilt implements Exception {
+  const SeforimIndexNotBuilt();
+  @override
+  String toString() =>
+      'SeforimIndexNotBuilt: the search index is not built and automatic '
+      'index updates are off';
+}
+
 /// The open seforim-engine backend (one per app run).
 class SeforimBackend {
   SeforimBackend._();
@@ -491,6 +502,8 @@ class SeforimBackend {
       return;
     }
     _libraryChanged = false;
+    // the indexing run's own change: its update has the run's consent
+    _consent = true;
     unawaited(_reopenAfterDbChange(closeFirst: true));
   }
 
@@ -643,53 +656,69 @@ class SeforimBackend {
       // the build, the per-book update and its repack follow the app's order
       // (no resort after a library update)
       final order = await _appBookOrder();
-      // the engine reports nothing while it prepares the build
-      progress.value = const IndexBuildProgress(IndexBuildStage.indexing, 0, 0);
-      List<int>? bookEnds;
-      Future<void>? readingBookEnds;
-      // one build at a time: a closed open's build ends (cancelled) first
-      while (_build != null) {
-        await _build!.ended.future;
-      }
-      check();
-      final build = _build = (
-        cancel: Completer<void>(),
-        ended: Completer<void>(),
-      );
-      try {
-        await for (final p in SeforimLibrary.buildOrUpdateIndex(
-          appSeforimOpener(dbPath),
-          dir,
-          options: indexOptions,
-          cancel: build.cancel.future,
-          bookOrder: order,
-          // the user's economy mode: one writer thread at background priority
-          threads: economyIndexing ? economyIndexingThreads : 0,
-          lowPriority: economyIndexing,
-        )) {
-          progress.value = p;
-          if (p.stage == IndexBuildStage.indexing && p.total > 0) {
-            readingBookEnds ??= Isolate.run(_bookLineEndsOf(dbPath))
-                .then<void>((ends) => bookEnds = ends)
-                .catchError(
-                  (Object e) => debugPrint('seforim: book bounds: $e'),
+      // the library index is built or updated only with the user's consent:
+      // automatic index updates on, or an indexing run (Otzaria 7.6.2 built
+      // nothing on its own with updates off). Without it a usable index
+      // opens as it is, and a missing one is reported.
+      final mayBuild = buildAllowed();
+      if (mayBuild) {
+        // the engine reports nothing while it prepares the build
+        progress.value = const IndexBuildProgress(
+          IndexBuildStage.indexing,
+          0,
+          0,
+        );
+        List<int>? bookEnds;
+        Future<void>? readingBookEnds;
+        // one build at a time: a closed open's build ends (cancelled) first
+        while (_build != null) {
+          await _build!.ended.future;
+        }
+        check();
+        final build = _build = (
+          cancel: Completer<void>(),
+          ended: Completer<void>(),
+        );
+        try {
+          await for (final p in SeforimLibrary.buildOrUpdateIndex(
+            appSeforimOpener(dbPath),
+            dir,
+            options: indexOptions,
+            cancel: build.cancel.future,
+            bookOrder: order,
+            // the user's economy mode: one writer thread at background priority
+            threads: economyIndexing ? economyIndexingThreads : 0,
+            lowPriority: economyIndexing,
+          )) {
+            progress.value = p;
+            if (p.stage == IndexBuildStage.indexing && p.total > 0) {
+              readingBookEnds ??= Isolate.run(_bookLineEndsOf(dbPath))
+                  .then<void>((ends) => bookEnds = ends)
+                  .catchError(
+                    (Object e) => debugPrint('seforim: book bounds: $e'),
+                  );
+              final ends = bookEnds;
+              if (ends != null) {
+                bookProgress.value = (
+                  done: _booksBefore(ends, p.done),
+                  total: ends.length,
                 );
-            final ends = bookEnds;
-            if (ends != null) {
-              bookProgress.value = (
-                done: _booksBefore(ends, p.done),
-                total: ends.length,
-              );
+              }
+            }
+            if (p.stage == IndexBuildStage.indexing && p.done % 500000 < 1000) {
+              debugPrint('seforim index: $p');
             }
           }
-          if (p.stage == IndexBuildStage.indexing && p.done % 500000 < 1000) {
-            debugPrint('seforim index: $p');
-          }
+        } finally {
+          _build = null;
+          build.ended.complete();
         }
-      } finally {
-        _build = null;
-        build.ended.complete();
+        _consent = false;
+      } else if (SeforimLibrary.needsBuild(dir, options: indexOptions)) {
+        indexNotBuilt = true;
+        throw const SeforimIndexNotBuilt();
       }
+      indexNotBuilt = false;
       progress.value = null;
       bookProgress.value = null;
       check();
@@ -879,6 +908,44 @@ class SeforimBackend {
     if (o == null) return;
     final ready = _ready[o];
     if (ready != null) await ready.$1.worker.releaseMemory();
+  }
+
+  /// The user's consent to build or update the library index once (an
+  /// indexing run, its commit's reopen): [allowIndexBuild].
+  bool _consent = false;
+
+  /// An indexing run is about to read or write the index: the next open may
+  /// build or update the library index even with automatic updates off.
+  void allowIndexBuild() => _consent = true;
+
+  /// Whether an open may build or update the library index now: automatic
+  /// index updates on, or [allowIndexBuild] since the last build.
+  bool Function() buildAllowed = _defaultBuildAllowed;
+
+  bool _defaultBuildAllowed() =>
+      _consent || IndexUpdateMode.readStored().isAutomatic;
+
+  /// The last open found no usable library index and had no consent to
+  /// build it ([SeforimIndexNotBuilt]).
+  bool indexNotBuilt = false;
+
+  /// True when the library index is missing (or of another format) and may
+  /// not be built without the user: the startup asks them (Otzaria's manual
+  /// reindex prompt).
+  Future<bool> indexAwaitsConsent() async {
+    if (buildAllowed()) return false;
+    try {
+      final dir = await indexDir();
+      return indexNotBuilt = SeforimLibrary.needsBuild(
+        dir,
+        options: indexOptions,
+      );
+    } catch (e) {
+      // the check failed (no index folder setting, no engine): the open
+      // decides and reports
+      debugPrint('seforim: index consent check failed: $e');
+      return false;
+    }
   }
 
   /// The running index build / update: [close] cancels it and waits for its

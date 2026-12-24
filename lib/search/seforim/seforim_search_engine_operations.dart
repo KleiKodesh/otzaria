@@ -22,7 +22,6 @@ import 'package:otzaria_search/otzaria_text.dart' as se;
 
 import 'request_translation.dart' as tr;
 import 'seforim_backend.dart';
-import 'seforim_highlight.dart';
 import 'seforim_highlight_prime.dart';
 
 class SeforimSearchEngineOperations extends SearchEngineOperations
@@ -401,7 +400,6 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
           null => null,
         },
       )) {
-        SeforimHighlight.addTerms(r.query, page.terms);
         final c = page.counts;
         final hits = page.results;
         if (hits.isNotEmpty) {

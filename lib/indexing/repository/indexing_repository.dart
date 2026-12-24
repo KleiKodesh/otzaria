@@ -7,6 +7,8 @@ import 'package:otzaria/indexing/utils/indexing_yield.dart';
 import 'package:otzaria/settings/engine/app_settings_store.dart';
 import 'package:otzaria/settings/engine/settings_repository.dart';
 import 'package:otzaria/data/book_identity.dart';
+import 'package:otzaria/search/seforim/seforim_backend.dart'
+    show SeforimBackend;
 import 'package:otzaria/search/seforim/seforim_index_writer.dart';
 import 'package:otzaria/data/data_providers/database_library_provider.dart';
 import 'package:otzaria/text_book/utils/inline_notes_utils.dart';
@@ -490,8 +492,10 @@ class IndexingRepository {
       return false;
     }
     // the seforim engine rebuilds an index of another format itself: no need
-    // to open the library here (it fails without seforim.db)
-    return _tantivyDataProvider.requiresManualReindex;
+    // to open the library here (it fails without seforim.db). With automatic
+    // index updates off a missing library index waits for the user's consent.
+    return _tantivyDataProvider.requiresManualReindex ||
+        await SeforimBackend.instance.indexAwaitsConsent();
   }
 
   /// The user's own documents (not library books) missing from the index,
@@ -610,6 +614,9 @@ class IndexingRepository {
         indexedBooks: 0,
       );
     }
+    // an indexing run (automatic, or the user's) may build or update the
+    // library index
+    SeforimBackend.instance.allowIndexBuild();
     final cancellationGeneration = _cancellationGeneration;
     final diagnostics = IndexingRunDiagnosticsCollector();
     _runStarted();

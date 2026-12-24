@@ -151,9 +151,10 @@ class TantivyDataProvider {
     await replace();
   }
 
-  /// The seforim index never needs a manual rebuild: an index of another
-  /// format is rebuilt by the engine when the library opens.
-  bool get requiresManualReindex => false;
+  /// An index of another format is rebuilt by the engine when the library
+  /// opens; with automatic index updates off a missing library index waits
+  /// for the user (SeforimBackend.indexAwaitsConsent, as the last open found).
+  bool get requiresManualReindex => SeforimBackend.instance.indexNotBuilt;
 
   /// True (once) when the engine recreated the user index from an older
   /// layout: the user's own documents must be indexed again even with

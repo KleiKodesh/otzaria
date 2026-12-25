@@ -51,7 +51,16 @@ class _Host implements KeyedSemanticHost {
   };
 
   @override
-  Future<Map<int, String>> embeddedTexts(List<int> lineIds) => texts(lineIds);
+  Future<Map<int, StoredLine>> storedLines(List<int> lineIds) async => {
+    for (final id in lineIds)
+      if (stored[id] case final l?)
+        id: l
+      else if (lines[id] case final l?)
+        id: (row: l.$3, notes: const <SemanticBookNote>[]),
+  };
+
+  /// Lines stored otherwise than [lines] has them (footnotes, markup).
+  final stored = <int, StoredLine>{};
 
   /// The library version the host reports (the set's, unless a test moves it).
   int? version;
@@ -340,6 +349,67 @@ void main() {
 
       await backend.disable();
       expect((await backend.status()).state, SemanticBackendState.notInBuild);
+    },
+    skip: skip,
+  );
+
+  // Catches a card or a marked passage cut by the app itself: the footnote
+  // left out, entities and tags shown, a later window's hit shown from the
+  // line's start.
+  test(
+    "a semantic hit shows its window's passage, footnotes in place",
+    () async {
+      final backend = KeyedSemanticBackend(host);
+      await backend.open(
+        SemanticOpenRequest(
+          vectorsDir: vectors,
+          modelPath: '',
+          modelIdentityJson: '',
+        ),
+      );
+      final id = host.lines.entries
+          .firstWhere((e) => e.value.$1 == 2 && e.value.$2 == 0)
+          .key;
+      final words = [for (var n = 0; n < 300; n++) 'מִלָּה$n'].join(' ');
+      host.stored[id] = (
+        row: 'דָּבָר<sup class="footnote-marker">1</sup>  אַחֵר&nbsp;<br>$words',
+        notes: const [SemanticBookNote(0, null, true, '<b>הֶעָרָה</b> קצרה')],
+      );
+      try {
+        final page = (await backend.search(
+          SemanticSearchRequest(
+            query: query,
+            facets: const [],
+            limit: 10,
+            retrievalMode: SemanticRetrievalMode.semanticOnly,
+          ),
+          cancel: SemanticCancelHandle(),
+        )).response;
+        final card = page.results.firstWhere((r) => r.id == BigInt.from(id));
+        expect(card.matchedWindow, 0);
+        const start = 'דָּבָר 1 הֶעָרָה קצרה אַחֵר מִלָּה0 ';
+        expect(card.snippetHtml, startsWith(start));
+
+        final marks = await backend.passageHighlights(query, [
+          for (final window in [0, 1, 200])
+            SemanticHighlightTarget(
+              filePath: 'id:2',
+              id: BigInt.from(id),
+              window: window,
+            ),
+        ], cancel: SemanticCancelHandle());
+        String shown(int i) =>
+            marks[i].snippetHtml.replaceAll(RegExp('</?mark>'), '');
+        expect(shown(0), card.snippetHtml);
+        expect(shown(1), isNotEmpty);
+        expect(words, contains(shown(1)));
+        expect(shown(1), isNot(startsWith('מִלָּה0 ')));
+        expect(marks[2].isHighlighted, isFalse);
+        expect(shown(2), isEmpty);
+      } finally {
+        host.stored.clear();
+        await backend.disable();
+      }
     },
     skip: skip,
   );

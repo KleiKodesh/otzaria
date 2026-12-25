@@ -31,7 +31,7 @@ import 'package:otzaria_search/otzaria_search.dart'
     show SearchCancelToken, SearchCancelledException, SearchOptions;
 import 'package:otzaria_search/semantic_search.dart';
 import 'package:otzaria_search/seforim_db.dart'
-    show LineNote, LineNotesSource, SeforimSqlDb, rehydrateLineNotes;
+    show LineNote, LineNotesSource, SeforimSqlDb;
 
 /// The one decision between the two semantic backends: true when [dir] holds
 /// a vector set in the engine's format (`keyed`). Anything else, a missing
@@ -60,6 +60,9 @@ Future<String?> vectorsFormatOf(String dir) async {
   }
 }
 
+/// A library line as stored: its content, decoded, and its footnote rows.
+typedef StoredLine = ({String row, List<SemanticBookNote> notes});
+
 /// What the keyed backend needs from the app: the library index's worker,
 /// the full-text side of a combined search, and where a line opens.
 abstract interface class KeyedSemanticHost {
@@ -78,10 +81,9 @@ abstract interface class KeyedSemanticHost {
   /// The texts of these lines (absent: unknown).
   Future<Map<int, String>> texts(List<int> lineIds);
 
-  /// The texts of these lines as the vector set embedded them: each
-  /// footnote body put back in its line at its place (Otzaria 7.6.2's line
-  /// text, which the set's windows are cut from), absent: unknown.
-  Future<Map<int, String>> embeddedTexts(List<int> lineIds);
+  /// These lines as the library stores them, each with its footnote rows:
+  /// what the engine cuts a hit's passage from (absent: unknown).
+  Future<Map<int, StoredLine>> storedLines(List<int> lineIds);
 
   /// The version of the library the app reads (null: unknown).
   Future<int?> libraryVersion();
@@ -155,22 +157,34 @@ class AppKeyedSemanticHost implements KeyedSemanticHost {
   }
 
   @override
-  Future<Map<int, String>> embeddedTexts(List<int> lineIds) async {
+  Future<Map<int, StoredLine>> storedLines(List<int> lineIds) async {
     if (lineIds.isEmpty) return const {};
     final (lib, _) = await _b.library();
     final source = lib.source;
-    final texts = Map.of(await source.lineTexts(lineIds));
+    final rows = await source.lineTexts(lineIds);
+    var notes = const <int, List<LineNote>>{};
     // LineNotesSource is not a SeforimDataSource subtype: no promotion
     if (source.hasNotes && source is LineNotesSource) {
-      final notes = await (source as LineNotesSource).lineNoteRows(texts.keys);
-      for (final MapEntry(key: id, value: rows) in notes.entries) {
-        final line = texts[id];
-        if (line == null) continue;
-        texts[id] = rehydrateLineNotes(line, rows) ?? line;
-      }
+      notes = await (source as LineNotesSource).lineNoteRows(rows.keys);
     }
-    return texts;
+    return {
+      for (final MapEntry(key: id, value: row) in rows.entries)
+        id: (
+          row: row,
+          notes: [
+            for (final n in notes[id] ?? const <LineNote>[]) _bookNote(0, n),
+          ],
+        ),
+    };
   }
+
+  static SemanticBookNote _bookNote(int lineIndex, LineNote n) =>
+      SemanticBookNote(
+        lineIndex,
+        n.charPos < 0 ? null : n.charPos,
+        n.hasMarker,
+        n.body,
+      );
 
   @override
   Future<int?> libraryVersion() async =>
@@ -196,12 +210,7 @@ class AppKeyedSemanticHost implements KeyedSemanticHost {
       notes = [
         for (final l in lines)
           for (final LineNote n in byLine[l.id] ?? const <LineNote>[])
-            SemanticBookNote(
-              l.lineIndex,
-              n.charPos < 0 ? null : n.charPos,
-              n.hasMarker,
-              n.body,
-            ),
+            _bookNote(l.lineIndex, n),
       ];
     }
     return (rows: [for (final l in lines) l.text], notes: notes);
@@ -729,6 +738,22 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
   static String _clip(String s) =>
       s.length <= _snippetChars ? s : '${s.substring(0, _snippetChars)} ...';
 
+  /// The passages these hits were found in, by the engine (the set's own
+  /// recipe: footnotes in place, points kept); null for a line that is gone
+  /// or has no such window.
+  Future<List<String?>> _passages(List<({int lineId, int window})> hits) async {
+    if (hits.isEmpty) return const [];
+    final lines = await host.storedLines([for (final h in hits) h.lineId]);
+    return AsyncSemanticEngine.windowPassages(await host.worker(), [
+      for (final h in hits)
+        (
+          row: lines[h.lineId]?.row ?? '',
+          notes: lines[h.lineId]?.notes ?? const [],
+          window: h.window,
+        ),
+    ]);
+  }
+
   Future<List<SemanticSearchResult>> _results(List<HybridHit> hits) async {
     final missing = [
       for (final h in hits)
@@ -743,18 +768,43 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
       for (final h in hits)
         for (final m in h.merged) ?at[(m.bookId, m.lineIndex)],
     }.toList();
-    final texts = await host.texts(ids);
+    // a hit the semantic side found shows the window it was found in from the
+    // start (a later window's card stays so when no passage is marked)
+    final found = [
+      for (final h in hits)
+        if ((lineOf(h.bookId, h.lineIndex, h.lineId), h.window) case (
+          final int lineId,
+          final int window,
+        ))
+          (lineId: lineId, window: window),
+    ];
+    final passages = await _passages(found);
+    final passageOf = <int, String>{
+      for (final (i, h) in found.indexed) h.lineId: ?passages[i],
+    };
+    final texts = await host.texts([
+      for (final h in hits)
+        if (lineOf(h.bookId, h.lineIndex, h.lineId) case final id?
+            when !passageOf.containsKey(id))
+          id,
+    ]);
     final refs = await host.references(ids);
     final out = <SemanticSearchResult>[];
     for (final h in hits) {
       final lineId = lineOf(h.bookId, h.lineIndex, h.lineId);
       final book = await host.book(h.bookId);
-      final text = lineId == null ? null : texts[lineId];
+      final text = switch (lineId) {
+        null => null,
+        final id => passageOf[id] ?? switch (texts[id]) {
+          null => null,
+          final line => _clip(_plain(line)),
+        },
+      };
       out.add(
         SemanticSearchResult(
           title: book.title,
           reference: lineId == null ? '' : refs[lineId] ?? '',
-          snippetHtml: text == null ? '' : _escape(_clip(_plain(text))),
+          snippetHtml: text == null ? '' : _escape(text),
           isHighlighted: false,
           id: BigInt.from(lineId ?? 0),
           segment: BigInt.from(h.lineIndex),
@@ -797,20 +847,10 @@ class KeyedSemanticBackend implements SemanticEngineBackend {
     required SemanticCancelHandle cancel,
   }) => _withSemanticToken(cancel, (t) async {
     final engine = await _open();
-    // the line as the set embedded it (footnote bodies in place): the text
-    // the windows were cut from
-    final texts = await host.embeddedTexts([
-      for (final x in targets) x.id.toInt(),
+    final passages = await _passages([
+      for (final x in targets) (lineId: x.id.toInt(), window: x.window),
     ]);
-    // each target's shown passage: its matched window, else the line
-    final shown = <String>[];
-    for (final x in targets) {
-      final line = _plain(texts[x.id.toInt()] ?? '');
-      final span = x.window == 0
-          ? null
-          : SemanticEngine.windowSpan(line, x.window & 0x7fffffff);
-      shown.add(span == null ? line : line.substring(span.$1, span.$2));
-    }
+    final shown = [for (final passage in passages) passage ?? ''];
     final marks = await engine.highlights(query, shown, cancel: t);
     return [
       for (var i = 0; i < targets.length; i++)

@@ -44,7 +44,7 @@ class _Host implements KeyedSemanticHost {
   @override
   Future<Map<int, String>> texts(List<int> lineIds) async => const {};
   @override
-  Future<Map<int, String>> embeddedTexts(List<int> lineIds) async => const {};
+  Future<Map<int, StoredLine>> storedLines(List<int> lineIds) async => const {};
   @override
   Future<int?> libraryVersion() async => null;
   @override

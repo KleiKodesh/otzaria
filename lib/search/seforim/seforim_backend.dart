@@ -750,6 +750,7 @@ class SeforimBackend {
         lib = await SeforimLibrary.open(
           dir,
           source: source,
+          opener: appSeforimOpener(dbPath),
           closeSource: true,
         );
       } catch (_) {

@@ -52,6 +52,7 @@ Future<void> main() async {
       lib = await SeforimLibrary.open(
         index,
         source: SeforimSqlDb(path, openAppSeforimConnection),
+        opener: appSeforimOpener(path),
         closeSource: true,
       );
       await lib.openUserIndex('${dir.path}/user', create: true);

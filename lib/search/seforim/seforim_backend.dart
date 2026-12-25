@@ -332,6 +332,14 @@ class SeforimBackend {
   Map<int, int> generations = const {};
   int _generation = 0;
 
+  /// The user index's commits: its lines get new ids, so a result list from
+  /// before one no longer reads its rows.
+  int _userCommits = 0;
+
+  /// Raised whenever the library was opened: what failed while seforim.db was
+  /// closed can be read again.
+  final opened = ValueNotifier<int>(0);
+
   /// The library index, inside Otzaria's index folder ([AppPaths.getIndexPath]),
   /// so moving, resetting and the installers' prebuilt index act on it as on Otzaria's.
   static Future<String> indexDir() async =>
@@ -526,7 +534,8 @@ class SeforimBackend {
     return close();
   }
 
-  /// Whether the library was open (in use) when the hold began.
+  /// Whether the library was open (in use) when the hold began, or was asked
+  /// for during it.
   bool _openBeforeHold = false;
 
   /// seforim.db is open again: when the library was open before the hold, update the
@@ -555,7 +564,11 @@ class SeforimBackend {
   Future<SeforimSearchEngineOperations> operations() async {
     final (lib, catalog) = await (_opening ?? _start());
     await _followOtherProcess(lib);
-    return SeforimSearchEngineOperations(lib, catalog, 'seforim:$_generation');
+    return SeforimSearchEngineOperations(
+      lib,
+      catalog,
+      'seforim:$_generation.$_userCommits',
+    );
   }
 
   DateTime _reloadCheckedAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -633,7 +646,11 @@ class SeforimBackend {
     }
 
     try {
-      if (_held) throw StateError('seforim.db is held for an external write');
+      if (_held) {
+        // wanted meanwhile: opened when the hold ends
+        _openBeforeHold = true;
+        throw StateError('seforim.db is held for an external write');
+      }
       final dbPath = DatabaseConstants.getDatabasePath();
       if (!File(dbPath).existsSync()) throw StateError('seforim.db not found');
       await _migrateLegacyIndexes();
@@ -842,6 +859,16 @@ class SeforimBackend {
     if (ready != null) await ready.$1.worker.releaseMemory();
   }
 
+  /// Opens on [lib] instead of the app's own database and index.
+  @visibleForTesting
+  void openForTesting(SeforimLibrary lib, BookCatalog catalog) {
+    final f = _opening = Future.value((lib, catalog));
+    _ready[f] = (lib, catalog);
+    _catalog = catalog;
+    _generation++;
+    opened.value++;
+  }
+
   /// The user's consent to build or update the library index once (an
   /// indexing run, its commit's reopen): [allowIndexBuild].
   bool _consent = false;
@@ -924,6 +951,7 @@ class SeforimBackend {
     f.then<void>(
       (v) {
         _ready[f] = v;
+        opened.value++;
       },
       // an open that threw before its first await cleared nothing (it ran
       // before this assignment): a failed open is never kept
@@ -963,6 +991,7 @@ class _UserIndexOfBackend implements UserIndexStore {
       threads: economy ? economyIndexingThreads : 0,
       lowPriority: economy,
     );
+    _backend._userCommits++;
     try {
       await catalog.refreshUserBooks();
     } catch (e) {
@@ -970,6 +999,8 @@ class _UserIndexOfBackend implements UserIndexStore {
       debugPrint('seforim: refreshing the user books failed: $e');
     }
     catalog.attachUserDocuments(await lib.documents());
+    // a search since the commit ran on the old document map
+    _backend._userCommits++;
     _backend.afterCommit();
     return n;
   }

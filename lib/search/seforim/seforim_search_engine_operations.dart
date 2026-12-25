@@ -1,8 +1,9 @@
 // SearchEngineOperations on the KleiKodesh seforim engine (seforim-engine
-// branch). One engine search per request:
-// results, exact totals and per-book counts come from the same search
-// (streamed, no re-query for counts, no top-K), snippets and highlights from
-// the engine's located window.
+// branch). One engine search per request, kept by the library
+// (SeforimLibrary.search): the list, the exact totals and the per-book counts
+// come from it, and so do another grouping and the same request again. Only
+// the rows shown are read (SeforimLibrary.rows), with their snippets and
+// marks from the engine's located window.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -15,10 +16,10 @@ import 'package:otzaria/library/hidden/hidden_library_store.dart';
 import 'package:otzaria/models/books.dart' show PdfBook;
 import 'package:otzaria/search/models/search_configuration.dart'
     show SearchMode;
+import 'package:otzaria/search/models/search_result_list.dart';
 import 'package:otzaria/search/search_engine_gateway.dart';
 import 'package:otzaria_search/seforim_db.dart' as sdb;
 import 'package:otzaria_search/otzaria_search.dart' as se;
-import 'package:otzaria_search/otzaria_text.dart' as se;
 
 import 'request_translation.dart' as tr;
 import 'seforim_backend.dart';
@@ -90,14 +91,12 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
   /// "To the book's end" for an open range.
   static const _lastLine = 0x7fffffff;
 
-  se.SearchOptions options(SearchEngineRequest r, {bool forceExact = false}) {
-    final mode = forceExact
-        ? tr.SearchMode.exact
-        : switch (r.searchMode) {
-            SearchMode.exact => tr.SearchMode.exact,
-            SearchMode.advanced => tr.SearchMode.advanced,
-            SearchMode.fuzzy => tr.SearchMode.fuzzy,
-          };
+  se.SearchOptions options(SearchEngineRequest r) {
+    final mode = switch (r.searchMode) {
+      SearchMode.exact => tr.SearchMode.exact,
+      SearchMode.advanced => tr.SearchMode.advanced,
+      SearchMode.fuzzy => tr.SearchMode.fuzzy,
+    };
     final t = tr.OtzariaSearch(
       query: r.query,
       mode: mode,
@@ -135,7 +134,7 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
               SearchScope.sameSection => tr.ProximityScope.sameSection,
             },
       // an in-book search: the engine resolves the book's lines, so the
-      // limit and paging count only lines in range
+      // limit counts only lines in range
       lineRanges: lineRangesFor(_catalog, r.lineRanges),
       // nikud / te'amim as typed: vocalized walks on the keep-marks index
       marksIndex: SeforimBackend.indexOptions.keepMarks,
@@ -346,320 +345,109 @@ class SeforimSearchEngineOperations extends SearchEngineOperations
     return out;
   }
 
-  /// The one search behind every call: pages of ready results and, when
-  /// [withCounts], the exact totals on the last update. A user regex marks
-  /// every occurrence (all-matches); grouping is Otzaria's, on the host.
-  Stream<(SearchStreamUpdate, List<sdb.SearchHit>)> _hits(
-    SearchEngineRequest r, {
-    required int chunkSize,
-    bool withCounts = true,
-    bool forceExact = false,
-  }) async* {
-    final token = _token(r);
-    final o = options(r, forceExact: forceExact);
-    try {
-      await for (final page in _lib.search(
-        o,
-        cancel: token,
-        pageSize: chunkSize <= 0 ? 50 : chunkSize,
-        offset: r.offset,
-        limit: r.limit,
-        withCounts: withCounts,
-        matchMode: tr.isRegexSearch(o)
-            ? se.SnippetMatchMode.allMatches
-            : se.SnippetMatchMode.bestWindow,
-        grouping: switch (r.grouping) {
-          ResultGrouping.sameSection => sdb.Grouping.sameSection,
-          // Otzaria 7.6.2's identical lines across books (its line hash)
-          ResultGrouping.identicalText => sdb.Grouping.identicalText,
-          null => null,
-        },
-      )) {
-        final c = page.counts;
-        final hits = page.results;
-        if (hits.isNotEmpty) {
-          yield (
-            SearchStreamUpdate(
-              results: [for (final h in hits) await _result(h)],
-              truncated: page.truncated,
-            ),
-            hits,
-          );
-        }
-        if (c != null) {
-          yield (
-            SearchStreamUpdate(
-              totalCount: c.total,
-              bookCounts: _bookCounts(c),
-              results: const [],
-              truncated: page.truncated,
-              groupCount: page.groupCount,
-            ),
-            const <sdb.SearchHit>[],
-          );
-        } else if (!page.complete) {
-          yield (
-            SearchCountProgress(foundSoFar: page.hitCount, truncated: false),
-            const <sdb.SearchHit>[],
-          );
-        }
-      }
-    } on se.SearchCancelledException {
-      return;
-    } finally {
-      _release(r, token);
+  @override
+  Stream<SearchResultList> search(SearchEngineRequest request) {
+    se.SearchCancelToken? token;
+    StreamSubscription<sdb.ResultList>? lists;
+    late final StreamController<SearchResultList> out;
+    var released = false;
+    void release() {
+      if (!released) _release(request, token);
+      released = true;
     }
-  }
 
-  Stream<SearchStreamUpdate> _stream(
-    SearchEngineRequest r, {
-    required int chunkSize,
-    bool withCounts = true,
-    bool forceExact = false,
-  }) => _hits(
-    r,
-    chunkSize: chunkSize,
-    withCounts: withCounts,
-    forceExact: forceExact,
-  ).map((x) => x.$1);
-
-  Future<List<SearchResult>> _list(
-    SearchEngineRequest r, {
-    bool forceExact = false,
-  }) async => [
-    await for (final u in _stream(
-      r,
-      chunkSize: 200,
-      withCounts: false,
-      forceExact: forceExact,
-    ))
-      ...u.results,
-  ];
-
-  Future<SearchPageResult> _page(SearchEngineRequest r) async {
-    final results = <SearchResult>[];
-    var total = 0;
-    await for (final u in _stream(r, chunkSize: 200)) {
-      results.addAll(u.results);
-      if (u.totalCount != null && u is! SearchCountProgress) {
-        total = u.totalCount!;
+    void listen() {
+      token = _token(request);
+      try {
+        final o = options(request);
+        lists = _lib
+            .search(
+              o,
+              cancel: token,
+              maxRows: request.limit,
+              // a user regex marks every occurrence
+              matchMode: tr.isRegexSearch(o)
+                  ? se.SnippetMatchMode.allMatches
+                  : se.SnippetMatchMode.bestWindow,
+              grouping: switch (request.grouping) {
+                ResultGrouping.sameSection => sdb.Grouping.sameSection,
+                // Otzaria 7.6.2's identical lines across books (its line hash)
+                ResultGrouping.identicalText => sdb.Grouping.identicalText,
+                null => null,
+              },
+            )
+            .listen(
+              (list) => out.add(_SeforimResultList(this, list)),
+              onError: (Object e, StackTrace st) {
+                // a cancelled search ends without a complete list
+                if (e is! se.SearchCancelledException) out.addError(e, st);
+              },
+              onDone: () {
+                release();
+                unawaited(out.close());
+              },
+            );
+      } catch (e, st) {
+        release();
+        out.addError(e, st);
+        unawaited(out.close());
       }
     }
-    return SearchPageResult(
-      totalCount: total,
-      results: results,
-      truncated: false,
+
+    // not async*: a cancel or a pause reaches the library's search at once
+    out = StreamController<SearchResultList>(
+      onListen: listen,
+      onPause: () => lists?.pause(),
+      onResume: () => lists?.resume(),
+      onCancel: () async {
+        await lists?.cancel();
+        release();
+      },
     );
+    return out.stream;
   }
 
-  Future<se.HitCounts> _counts(SearchEngineRequest r) async {
-    final token = _token(r);
-    try {
-      return await _lib.counts(options(r), cancel: token);
-    } finally {
-      _release(r, token);
+  /// The library keeps this search too, so the counts of the whole scope are
+  /// ready when its results are asked for, and the other way around.
+  @override
+  Future<Map<String, int>> countByBook(SearchEngineRequest request) async {
+    await for (final list in search(request)) {
+      if (list.bookCounts case final counts?) return counts;
     }
+    throw se.SearchCancelledException('search cancelled');
   }
+}
 
-  /// Facet counts under [prefix]: every facet path of the hit books at or
-  /// below it (category ancestors and dimension facets), as the app's
-  /// FacetHelper.buildFacetCountsFromBookCounts counts them.
-  Future<List<FacetCount>> _facets(SearchEngineRequest r, String prefix) async {
-    final byBook = _bookCounts(await _counts(r));
-    bool under(String f) {
-      if (prefix == '/' || prefix.isEmpty) return true;
-      final pre = prefix.endsWith('/')
-          ? prefix.substring(0, prefix.length - 1)
-          : prefix;
-      return f == pre || f.startsWith('$pre/');
-    }
+/// The library's list as the app shows it: rows by the app's book keys and
+/// places, snippets as HTML.
+final class _SeforimResultList implements SearchResultList {
+  _SeforimResultList(this._ops, this._list);
 
-    final out = <String, int>{};
-    for (final b in _catalog.byId.values) {
-      final n = byBook[b.key];
-      if (n == null) continue;
-      for (final path in b.facets) {
-        // the path and each of its ancestors
-        for (var at = path.length; at > 0; at = path.lastIndexOf('/', at - 1)) {
-          final f = path.substring(0, at);
-          if (under(f)) out[f] = (out[f] ?? 0) + n;
-        }
-      }
-    }
-    return [
-      for (final e in out.entries)
-        FacetCount(path: e.key, count: BigInt.from(e.value)),
-    ];
-  }
-
-  // ---- SearchEngineOperations ----
+  final SeforimSearchEngineOperations _ops;
+  final sdb.ResultList _list;
 
   @override
-  Stream<SearchStreamUpdate> searchStreamWithCounts(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) => _stream(request, chunkSize: chunkSize);
+  int get length => _list.length;
+  @override
+  int get hitCount => _list.hitCount;
+  @override
+  int? get groupCount => _list.groupCount;
+  @override
+  bool get complete => _list.complete;
+  @override
+  bool get truncated => _list.truncated;
+  @override
+  String get snapshot => _ops._snapshot;
 
   @override
-  Future<List<SearchResult>> searchExact(SearchEngineRequest request) =>
-      _list(request);
-  @override
-  Future<List<SearchResult>> searchAdvanced(SearchEngineRequest request) =>
-      _list(request);
-  @override
-  Future<List<SearchResult>> searchFuzzy(SearchEngineRequest request) =>
-      _list(request);
-
-  /// The in-book smart search (Otzaria 7.6.2's searchSmartLexical: the
-  /// lexical fuzzy query, its magic dictionary's forms with the fuzzy
-  /// words): the profile's fuzzy mode, which takes the magic dictionary
-  /// (the in-book call sends fuzzy).
-  @override
-  Future<List<SearchResult>> searchSmartLexical(
-    SearchEngineRequest request,
-  ) async {
-    final results = await _list(request);
-    if (request.offset == 0 && results.isNotEmpty) {
-      primeSmartHighlightPattern(request);
-    }
-    return results;
-  }
-
-  /// Literal phrase in the given books (the in-book exact search).
-  @override
-  Future<List<SearchResult>> searchInlineExact(SearchEngineRequest request) =>
-      _list(request, forceExact: true);
+  late final Map<String, int>? bookCounts = switch (_list.counts) {
+    final counts? => _ops._bookCounts(counts),
+    null => null,
+  };
 
   @override
-  Future<SearchPageResult> searchAndCountExact(SearchEngineRequest request) =>
-      _page(request);
-  @override
-  Future<SearchPageResult> searchAndCountAdvanced(
-    SearchEngineRequest request,
-  ) => _page(request);
-  @override
-  Future<SearchPageResult> searchAndCountFuzzy(SearchEngineRequest request) =>
-      _page(request);
-
-  Stream<List<SearchResult>> _results(SearchEngineRequest r, int chunkSize) =>
-      _stream(
-        r,
-        chunkSize: chunkSize,
-        withCounts: false,
-      ).where((u) => u.results.isNotEmpty).map((u) => u.results);
-
-  @override
-  Stream<List<SearchResult>> searchExactStream(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) => _results(request, chunkSize);
-  @override
-  Stream<List<SearchResult>> searchAdvancedStream(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) => _results(request, chunkSize);
-  @override
-  Stream<List<SearchResult>> searchFuzzyStream(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) => _results(request, chunkSize);
-
-  @override
-  Future<int> countExact(SearchEngineRequest request) async =>
-      (await _counts(request)).total;
-  @override
-  Future<int> countAdvanced(SearchEngineRequest request) async =>
-      (await _counts(request)).total;
-  @override
-  Future<int> countFuzzy(SearchEngineRequest request) async =>
-      (await _counts(request)).total;
-
-  @override
-  Future<Map<String, int>> countByBookExact(
-    SearchEngineRequest request,
-  ) async => _bookCounts(await _counts(request));
-  @override
-  Future<Map<String, int>> countByBookAdvanced(
-    SearchEngineRequest request,
-  ) async => _bookCounts(await _counts(request));
-  @override
-  Future<Map<String, int>> countByBookFuzzy(
-    SearchEngineRequest request,
-  ) async => _bookCounts(await _counts(request));
-
-  @override
-  Future<List<FacetCount>> getFacetCountsExact(
-    SearchEngineRequest request, {
-    required String facetPrefix,
-  }) => _facets(request, facetPrefix);
-  @override
-  Future<List<FacetCount>> getFacetCountsAdvanced(
-    SearchEngineRequest request, {
-    required String facetPrefix,
-  }) => _facets(request, facetPrefix);
-  @override
-  Future<List<FacetCount>> getFacetCountsFuzzy(
-    SearchEngineRequest request, {
-    required String facetPrefix,
-  }) => _facets(request, facetPrefix);
-
-  // ---- user regex `/.../` (the engine's word / words / line kinds; library search rejects line) ----
-
-  static se.UserRegexKind _kind(String q) => se.parseUserRegex(q.trim()).kind;
-
-  @override
-  Stream<UserRegexStreamUpdate> searchUserRegexStream(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) async* {
-    final kind = _kind(request.query);
-    var found = 0;
-    await for (final (u, hits) in _hits(request, chunkSize: chunkSize)) {
-      found += u.results.length;
-      final done = u.totalCount != null && u is! SearchCountProgress;
-      yield UserRegexStreamUpdate(
-        kind: kind,
-        results: u.results,
-        // every occurrence in the line (the locator's all-matches mode),
-        // UTF-16 offsets into the line text
-        matchRanges: [
-          for (final h in hits)
-            UserRegexLineMatches(
-              ranges: [
-                for (final (a, b) in h.highlights) se.HighlightRange(a, b),
-              ],
-            ),
-        ],
-        totalCount: done ? u.totalCount : null,
-        bookCounts: done ? u.bookCounts : null,
-        foundSoFar: found,
-        progressDone: 0,
-        progressTotal: 0,
-        truncated: false,
-        done: done,
-        cancelled: false,
-      );
-    }
-  }
-
-  @override
-  Future<CountResult> countUserRegex(SearchEngineRequest request) async =>
-      CountResult(count: (await _counts(request)).total, truncated: false);
-
-  @override
-  Future<BookCountResult> countByBookUserRegex(
-    SearchEngineRequest request,
-  ) async => BookCountResult(
-    counts: _bookCounts(await _counts(request)),
-    truncated: false,
-  );
-
-  @override
-  Future<FacetCountsResult> getFacetCountsUserRegex(
-    SearchEngineRequest request, {
-    required String facetPrefix,
-  }) async => FacetCountsResult(
-    counts: await _facets(request, facetPrefix),
-    truncated: false,
-  );
+  Future<List<SearchResult>> rows(int from, int count) async => [
+    for (final hit in await _ops._lib.rows(_list, from, count))
+      await _ops._result(hit),
+  ];
 }

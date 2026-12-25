@@ -313,7 +313,6 @@ Future<void> main() async {
         initialConfiguration: const SearchConfiguration(
           distance: 7,
           searchMode: SearchMode.fuzzy,
-          numResults: 250,
           sortBy: ResultsOrder.relevance,
           currentFacets: ['/חסידות'],
           searchScopeFacets: ['/חסידות'],
@@ -334,7 +333,6 @@ Future<void> main() async {
       final config = cloned.searchBloc.state.configuration;
       expect(config.distance, kMaxFuzzyDistance);
       expect(config.searchMode, SearchMode.fuzzy);
-      expect(config.numResults, 250);
       expect(config.sortBy, ResultsOrder.relevance);
       expect(config.searchScopeFacets, ['/חסידות']);
       expect(config.pluginSearchSelections, {

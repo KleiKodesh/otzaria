@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:otzaria/search/models/search_engine_types.dart';
 
 import 'package:otzaria/search/models/search_configuration.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 import 'package:otzaria/search/search_query_builder.dart';
 import 'package:otzaria/search/utils/user_regex_query.dart';
 import 'package:otzaria_search/otzaria_search.dart'
@@ -21,8 +22,9 @@ class SearchEngineRequest {
   final String query;
   final List<String> facets;
   final List<BookLineRange>? lineRanges;
+
+  /// הכי הרבה שורות שהרשימה מציגה (0 — כולן).
   final int limit;
-  final int offset;
   final ResultsOrder order;
   final SearchMode searchMode;
   final int distance;
@@ -60,7 +62,7 @@ class SearchEngineRequest {
   /// איחוד תוצאות במנוע: `null` = רשימה שטוחה (ההתנהגות הרגילה);
   /// [ResultGrouping.sameSection] = כרטיס אחד לכל סעיף עם מונה "נמצאו X
   /// תוצאות בטווח"; [ResultGrouping.identicalText] = איחוד שורות זהות
-  /// חוצה-ספרים. limit/offset נספרים בקבוצות כשהאיחוד פעיל.
+  /// חוצה-ספרים. [limit] נספר בקבוצות כשהאיחוד פעיל.
   final ResultGrouping? grouping;
 
   /// מילות השאילתה בכל סדר בתוך חלון המרווח (גם בשאילתה השלילית). המנוע
@@ -71,15 +73,11 @@ class SearchEngineRequest {
   /// ([SearchEngineOperations.cancelLexicalSearch]); null — אין ביטול.
   final int? cancelRequestId;
 
-  /// תמונת התוצאות שכבר מוצגות, לבדיקת דפדוף מול אותו דור אינדקס.
-  final String? expectedSnapshot;
-
   const SearchEngineRequest({
     required this.query,
     required this.facets,
     this.lineRanges,
     this.limit = 0,
-    this.offset = 0,
     this.order = ResultsOrder.relevance,
     this.searchMode = SearchMode.exact,
     this.distance = 0,
@@ -100,7 +98,6 @@ class SearchEngineRequest {
     this.wordMatchCount,
     this.anyOrder = false,
     this.cancelRequestId,
-    this.expectedSnapshot,
   });
 
   SearchEngineRequest copyWith({
@@ -108,7 +105,6 @@ class SearchEngineRequest {
     List<String>? facets,
     Object? lineRanges = _unset,
     int? limit,
-    int? offset,
     ResultsOrder? order,
     SearchMode? searchMode,
     int? distance,
@@ -129,22 +125,17 @@ class SearchEngineRequest {
     Object? wordMatchCount = _unset,
     bool? anyOrder,
     Object? cancelRequestId = _unset,
-    Object? expectedSnapshot = _unset,
   }) {
     return SearchEngineRequest(
       cancelRequestId: identical(cancelRequestId, _unset)
           ? this.cancelRequestId
           : cancelRequestId as int?,
-      expectedSnapshot: identical(expectedSnapshot, _unset)
-          ? this.expectedSnapshot
-          : expectedSnapshot as String?,
       query: query ?? this.query,
       facets: facets ?? this.facets,
       lineRanges: identical(lineRanges, _unset)
           ? this.lineRanges
           : lineRanges as List<BookLineRange>?,
       limit: limit ?? this.limit,
-      offset: offset ?? this.offset,
       order: order ?? this.order,
       searchMode: searchMode ?? this.searchMode,
       distance: distance ?? this.distance,
@@ -191,90 +182,26 @@ bool isSearchCancelledError(Object error) {
       message.contains('user regex search cancelled');
 }
 
-/// מספר ההתאמות שנמצאו עד כה בסריקה, לפני שהספירה הסופית זמינה.
-class SearchCountProgress extends SearchStreamUpdate {
-  const SearchCountProgress({required int foundSoFar, required super.truncated})
-    : super(totalCount: foundSoFar, results: const []);
-}
-
 /// מזהה את תוכן האינדקס, סדרו ומקורותיו. מימושים ללא snapshots ממשיכים
-/// לתמוך בחיפוש רגיל, אך אינם יכולים לאמת עמוד של snapshot נתון.
+/// לתמוך בחיפוש רגיל, אך אינם יכולים להבחין שהאינדקס השתנה.
 abstract interface class SearchSnapshotEngineOperations {
   Future<String> searchSnapshot();
 }
 
-/// ממשק קטן וניתן לבדיקה מעל ה-API של `search_engine`.
+/// ממשק קטן וניתן לבדיקה מעל מנוע החיפוש.
 abstract class SearchEngineOperations {
-  Future<List<SearchResult>> searchExact(SearchEngineRequest request);
+  /// מריץ את [request] פעם אחת עד סופו, ומוסר את הרשימה מיד כשיש מה להציג,
+  /// ארוכה יותר מדי פעם, ולבסוף שלמה ([SearchResultList.complete]). חיפוש
+  /// שבוטל מסתיים בלי רשימה שלמה. אותה בקשה שוב, גם באיחוד אחר, אינה מריצה
+  /// חיפוש כל עוד האינדקס לא השתנה. שאילתת `/…/` עוברת כפי שהיא.
+  Stream<SearchResultList> search(SearchEngineRequest request);
 
-  /// ביטוי מדויק בתוך שורה אחת, ללא הרחבות או התאמות בין שורות.
-  Future<List<SearchResult>> searchInlineExact(SearchEngineRequest request) =>
-      throw UnsupportedError('המנוע אינו תומך בחיפוש ביטוי בתוך שורה');
-  Future<List<SearchResult>> searchAdvanced(SearchEngineRequest request);
-  Future<List<SearchResult>> searchFuzzy(SearchEngineRequest request);
-
-  /// כללי החיפוש החכם, עם סדר ודפדוף לקסיקליים וללא חלון מועמדים סמנטי.
-  Future<List<SearchResult>> searchSmartLexical(SearchEngineRequest request) =>
-      throw UnsupportedError('המנוע אינו תומך בחיפוש לקסיקלי חכם');
-
-  Future<SearchPageResult> searchAndCountExact(SearchEngineRequest request);
-  Future<SearchPageResult> searchAndCountAdvanced(SearchEngineRequest request);
-  Future<SearchPageResult> searchAndCountFuzzy(SearchEngineRequest request);
-
-  Stream<List<SearchResult>> searchExactStream(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  });
-  Stream<List<SearchResult>> searchAdvancedStream(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  });
-  Stream<List<SearchResult>> searchFuzzyStream(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  });
-
-  Future<int> countExact(SearchEngineRequest request);
-  Future<int> countAdvanced(SearchEngineRequest request);
-  Future<int> countFuzzy(SearchEngineRequest request);
-
-  Future<Map<String, int>> countByBookExact(SearchEngineRequest request);
-  Future<Map<String, int>> countByBookAdvanced(SearchEngineRequest request);
-  Future<Map<String, int>> countByBookFuzzy(SearchEngineRequest request);
-
-  Future<List<FacetCount>> getFacetCountsExact(
-    SearchEngineRequest request, {
-    required String facetPrefix,
-  });
-  Future<List<FacetCount>> getFacetCountsAdvanced(
-    SearchEngineRequest request, {
-    required String facetPrefix,
-  });
-  Future<List<FacetCount>> getFacetCountsFuzzy(
-    SearchEngineRequest request, {
-    required String facetPrefix,
-  });
+  /// ההתאמות של [request] לפי מפתח הספר; זורק כשהחיפוש בוטל.
+  Future<Map<String, int>> countByBook(SearchEngineRequest request);
 
   /// עוצר במנוע את כל קריאות החיפוש שנשאו את [requestId] (ראו
   /// [SearchEngineRequest.cancelRequestId]), גם כאלה שעוד לא התחילו.
   Future<void> cancelLexicalSearch(int requestId) async {}
-
-  /// חיפוש `/…/` ([SearchEngineRequest.query] היא השאילתה הגולמית).
-  Stream<UserRegexStreamUpdate> searchUserRegexStream(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) => throw UnsupportedError('המנוע אינו תומך בחיפוש רג\'קס');
-
-  Future<CountResult> countUserRegex(SearchEngineRequest request) =>
-      throw UnsupportedError('המנוע אינו תומך בחיפוש רג\'קס');
-
-  Future<BookCountResult> countByBookUserRegex(SearchEngineRequest request) =>
-      throw UnsupportedError('המנוע אינו תומך בחיפוש רג\'קס');
-
-  Future<FacetCountsResult> getFacetCountsUserRegex(
-    SearchEngineRequest request, {
-    required String facetPrefix,
-  }) => throw UnsupportedError('המנוע אינו תומך בחיפוש רג\'קס');
 
   /// מזין מראש את תבנית הדגשת-הספר-הפתוח מבוססת-האינדקס לפרמטרי החיפוש —
   /// כך שכשהמשתמש יפתח תוצאה, `utils.highLight` ימצא תבנית שמדגישה את
@@ -286,44 +213,6 @@ abstract class SearchEngineOperations {
   /// חכמה). ברירת המחדל: התבנית הרגילה.
   void primeSmartHighlightPattern(SearchEngineRequest request) =>
       primeHighlightPattern(request);
-
-  /// Stream חיפוש משולב: האירוע הראשון נושא את הספירה הכוללת ואת הספירה
-  /// לפי ספר, ואחריו מגיעים chunks של תוצאות. במימוש ה-Rust כל אלה מחושבים
-  /// במעבר אינדקס אחד — במקום שלוש ריצות נפרדות של אותה שאילתה (stream +
-  /// count + countByBook).
-  ///
-  /// ברירת המחדל כאן מרכיבה את אותה סמנטיקה מהמתודות הקיימות, כך שמימושי
-  /// בדיקות קיימים ממשיכים לעבוד בלי לממש את המתודה.
-  Stream<SearchStreamUpdate> searchStreamWithCounts(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) async* {
-    final Map<String, int> byBook = switch (request.searchMode) {
-      SearchMode.exact => await countByBookExact(request),
-      SearchMode.advanced => await countByBookAdvanced(request),
-      SearchMode.fuzzy => await countByBookFuzzy(request),
-    };
-    yield SearchStreamUpdate(
-      totalCount: byBook.values.fold<int>(0, (sum, count) => sum + count),
-      bookCounts: byBook,
-      results: const [],
-      // This compatibility fallback runs the separate count/stream calls and
-      // has no visibility into single-word budget truncation; the real Rust
-      // stream surfaces it.
-      truncated: false,
-    );
-    final chunks = switch (request.searchMode) {
-      SearchMode.exact => searchExactStream(request, chunkSize: chunkSize),
-      SearchMode.advanced => searchAdvancedStream(
-        request,
-        chunkSize: chunkSize,
-      ),
-      SearchMode.fuzzy => searchFuzzyStream(request, chunkSize: chunkSize),
-    };
-    await for (final chunk in chunks) {
-      yield SearchStreamUpdate(results: chunk, truncated: false);
-    }
-  }
 }
 
 /// The book view's index highlight request of a search (an exact search with
@@ -444,205 +333,80 @@ class SearchEngineGateway {
     );
   }
 
-  Future<List<SearchResult>> searchLiteralPhrase(
+  /// רשימת התוצאות של [request]; ראו [SearchEngineOperations.search].
+  Stream<SearchResultList> search(
     SearchEngineOperations engine,
-    SearchEngineRequest request, {
-    required bool includeAdjacentLine,
-  }) => _track(
-    () => includeAdjacentLine
-        ? engine.searchExact(request)
-        : engine.searchInlineExact(request),
+    SearchEngineRequest request,
+  ) => _trackStream(() {
+    if (UserRegexQuery.isValid(request.query)) return engine.search(request);
+    request = _withHolyNames(request);
+    return _primed(
+      engine.search(request),
+      () => engine.primeHighlightPattern(request),
+    );
+  });
+
+  /// [SearchEngineRequest.limit] השורות הראשונות (0 — כולן); ריק כשהחיפוש
+  /// בוטל. החיפוש נעצר כשהן נמצאו.
+  Future<List<SearchResult>> firstRows(
+    SearchEngineOperations engine,
+    SearchEngineRequest request,
+  ) => _firstRows(search(engine, request), request);
+
+  /// כמו [firstRows], בכללי החיפוש החכם שבתוך ספר.
+  Future<List<SearchResult>> firstSmartRows(
+    SearchEngineOperations engine,
+    SearchEngineRequest request,
+  ) => _firstRows(
+    _trackStream(
+      () => _primed(
+        engine.search(request),
+        () => engine.primeSmartHighlightPattern(request),
+      ),
+    ),
+    request,
   );
 
-  Future<List<SearchResult>> search(
-    SearchEngineOperations engine,
+  static Future<List<SearchResult>> _firstRows(
+    Stream<SearchResultList> lists,
     SearchEngineRequest request,
-  ) => _track(() async {
-    if (UserRegexQuery.isValid(request.query)) {
-      return (await _userRegexPage(engine, request)).results;
+  ) async {
+    final limit = request.limit;
+    await for (final list in lists) {
+      // קבוצה ממשיכה לגדול עד סוף החיפוש.
+      final enough =
+          limit > 0 && request.grouping == null && list.length >= limit;
+      if (!list.complete && !enough) continue;
+      final rows = await list.rows(0, limit > 0 ? limit : list.length);
+      return rows;
     }
-    request = _withHolyNames(request);
-    final results = await switch (request.searchMode) {
-      SearchMode.exact => engine.searchExact(request),
-      SearchMode.advanced => engine.searchAdvanced(request),
-      SearchMode.fuzzy => engine.searchFuzzy(request),
-    };
-    if (request.offset == 0 && results.isNotEmpty) {
-      engine.primeHighlightPattern(request);
-    }
-    return results;
-  });
+    return const [];
+  }
 
-  Future<SearchPageResult> searchAndCount(
-    SearchEngineOperations engine,
-    SearchEngineRequest request,
-  ) => _track(() async {
-    if (UserRegexQuery.isValid(request.query)) {
-      return _userRegexPage(engine, request);
-    }
-    request = _withHolyNames(request);
-    final page = await switch (request.searchMode) {
-      SearchMode.exact => engine.searchAndCountExact(request),
-      SearchMode.advanced => engine.searchAndCountAdvanced(request),
-      SearchMode.fuzzy => engine.searchAndCountFuzzy(request),
-    };
-    if (request.offset == 0 && page.results.isNotEmpty) {
-      engine.primeHighlightPattern(request);
-    }
-    return page;
-  });
-
-  /// Stream משולב (תוצאות + ספירה כוללת + ספירה לפי ספר במעבר אחד);
-  /// ראה [SearchEngineOperations.searchStreamWithCounts].
-  Stream<SearchStreamUpdate> searchStreamWithCounts(
-    SearchEngineOperations engine,
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) => _trackStream(() {
-    if (UserRegexQuery.isValid(request.query)) {
-      return _userRegexAsSearchUpdates(
-        engine.searchUserRegexStream(request, chunkSize: chunkSize),
-      );
-    }
-    request = _withHolyNames(request);
-    var warmAfterHit = request.offset == 0;
-    // Forward cancellation immediately, including while waiting for the first
-    // native update. The underlying subscription owns its cancellation future.
-    return engine
-        .searchStreamWithCounts(request, chunkSize: chunkSize)
-        .transform(
-          StreamTransformer<
-            SearchStreamUpdate,
-            SearchStreamUpdate
-          >.fromHandlers(
-            handleData: (update, sink) {
-              sink.add(update);
-              if (warmAfterHit && update.results.isNotEmpty) {
-                warmAfterHit = false;
-                engine.primeHighlightPattern(request);
-              }
-            },
-          ),
-        );
-  });
-
-  Future<int> count(
-    SearchEngineOperations engine,
-    SearchEngineRequest request,
-  ) => _track(() async {
-    if (UserRegexQuery.isValid(request.query)) {
-      return (await engine.countUserRegex(request)).count;
-    }
-    request = _withHolyNames(request);
-    switch (request.searchMode) {
-      case SearchMode.exact:
-        return engine.countExact(request);
-      case SearchMode.advanced:
-        return engine.countAdvanced(request);
-      case SearchMode.fuzzy:
-        return engine.countFuzzy(request);
-    }
-  });
+  /// [prime] פעם אחת, כשנמצאה תוצאה ראשונה. ביטול ההאזנה עובר מיד הלאה, גם
+  /// בהמתנה לרשימה הראשונה.
+  static Stream<SearchResultList> _primed(
+    Stream<SearchResultList> lists,
+    void Function() prime,
+  ) {
+    var primed = false;
+    return lists.map((list) {
+      if (!primed && list.length > 0) {
+        primed = true;
+        prime();
+      }
+      return list;
+    });
+  }
 
   Future<Map<String, int>> countByBook(
     SearchEngineOperations engine,
     SearchEngineRequest request,
-  ) => _track(() async {
-    if (UserRegexQuery.isValid(request.query)) {
-      return (await engine.countByBookUserRegex(request)).counts;
-    }
-    request = _withHolyNames(request);
-    switch (request.searchMode) {
-      case SearchMode.exact:
-        return engine.countByBookExact(request);
-      case SearchMode.advanced:
-        return engine.countByBookAdvanced(request);
-      case SearchMode.fuzzy:
-        return engine.countByBookFuzzy(request);
-    }
-  });
-
-  Future<List<FacetCount>> getFacetCounts(
-    SearchEngineOperations engine,
-    SearchEngineRequest request, {
-    required String facetPrefix,
-  }) => _track(() async {
-    if (UserRegexQuery.isValid(request.query)) {
-      final result = await engine.getFacetCountsUserRegex(
-        request,
-        facetPrefix: facetPrefix,
-      );
-      return result.counts;
-    }
-    request = _withHolyNames(request);
-    switch (request.searchMode) {
-      case SearchMode.exact:
-        return engine.getFacetCountsExact(
-          request,
-          facetPrefix: facetPrefix,
-        );
-      case SearchMode.advanced:
-        return engine.getFacetCountsAdvanced(
-          request,
-          facetPrefix: facetPrefix,
-        );
-      case SearchMode.fuzzy:
-        return engine.getFacetCountsFuzzy(
-          request,
-          facetPrefix: facetPrefix,
-        );
-    }
-  });
-
-  /// עמוד אחד של חיפוש `/…/`, עם הספירה הכוללת שבאירוע האחרון.
-  static Future<SearchPageResult> _userRegexPage(
-    SearchEngineOperations engine,
-    SearchEngineRequest request,
-  ) async {
-    final results = <SearchResult>[];
-    var totalCount = 0;
-    var truncated = false;
-    await for (final update in engine.searchUserRegexStream(
-      request,
-      chunkSize: request.limit > 0 ? request.limit : 50,
-    )) {
-      results.addAll(update.results);
-      totalCount = update.totalCount ?? totalCount;
-      truncated = truncated || update.truncated;
-    }
-    return SearchPageResult(
-      totalCount: totalCount,
-      results: results,
-      truncated: truncated,
-    );
-  }
-
-  /// אירועי `/…/` כ-stream המשולב; בסריקה חוצת-רווחים, עד הספירה הסופית
-  /// מדווח מה שנמצא עד כה. חיפוש שבוטל מסתיים בלי אירוע, כמו הלקסיקלי.
-  static Stream<SearchStreamUpdate> _userRegexAsSearchUpdates(
-    Stream<UserRegexStreamUpdate> updates,
-  ) async* {
-    await for (final update in updates) {
-      if (update.cancelled) return;
-      final total = update.totalCount;
-      if (total != null) {
-        yield SearchStreamUpdate(
-          totalCount: total,
-          bookCounts: update.bookCounts,
-          results: const [],
-          truncated: update.truncated,
-        );
-      } else if (!update.done && update.progressTotal > 0) {
-        yield SearchCountProgress(
-          foundSoFar: update.foundSoFar,
-          truncated: update.truncated,
-        );
-      }
-      if (update.results.isNotEmpty) {
-        yield SearchStreamUpdate(results: update.results, truncated: false);
-      }
-    }
-  }
+  ) => _track(
+    () => engine.countByBook(
+      UserRegexQuery.isValid(request.query) ? request : _withHolyNames(request),
+    ),
+  );
 }
 
 /// The lexical grouping that merges identical lines (for callers that do not

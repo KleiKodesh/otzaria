@@ -39,7 +39,7 @@ Map<String, Object?> describeLexicalResults(SearchState state) {
     'truncated': state.resultsTruncated,
     'total': state.totalResults,
     ..._summarize([
-      for (final result in state.results)
+      for (final result in state.loadedResults)
         _ResultRow(
           filePath: result.filePath,
           title: result.title,

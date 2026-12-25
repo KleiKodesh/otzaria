@@ -21,8 +21,10 @@ import 'package:otzaria/settings/engine/settings_bloc.dart';
 import 'package:otzaria/settings/engine/settings_event.dart';
 import 'package:otzaria/settings/engine/settings_state.dart';
 import 'package:otzaria/tabs/models/searching_tab.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 
 import '../helpers/memory_settings_cache.dart';
+import '../support/result_lists.dart';
 
 class _MockLibraryBloc extends MockBloc<LibraryEvent, LibraryState>
     implements LibraryBloc {}
@@ -34,10 +36,8 @@ class _NoEngineRepository extends SearchRepository {
   const _NoEngineRepository();
 
   @override
-  Stream<SearchStreamUpdate> searchTextsStreamWithCounts(
-    SearchEngineRequest request, {
-    int chunkSize = 50,
-  }) => const Stream.empty();
+  Stream<SearchResultList> searchLists(SearchEngineRequest request) =>
+      const Stream.empty();
 }
 
 class _TwoBookRepository extends SearchRepository {
@@ -47,10 +47,7 @@ class _TwoBookRepository extends SearchRepository {
   _TwoBookRepository(this.books);
 
   @override
-  Stream<SearchStreamUpdate> searchTextsStreamWithCounts(
-    SearchEngineRequest request, {
-    int chunkSize = 50,
-  }) {
+  Stream<SearchResultList> searchLists(SearchEngineRequest request) {
     requests.add(request);
     final categories = FacetHelper.categoryFacetsOf(request.facets);
     final matchingBooks = books.where(
@@ -78,11 +75,9 @@ class _TwoBookRepository extends SearchRepository {
         ),
     ];
     return Stream.value(
-      SearchStreamUpdate(
-        totalCount: results.length,
+      FakeResultList(
+        results,
         bookCounts: {for (final result in results) result.filePath: 1},
-        results: results,
-        truncated: false,
       ),
     );
   }
@@ -229,7 +224,7 @@ void main() {
           );
           bloc.add(UpdateSearchQuery('שלום'));
           await tester.pumpAndSettle();
-          expect(bloc.state.results.single.filePath, 'id:1');
+          expect(bloc.state.loadedResults.single.filePath, 'id:1');
           expect(bloc.state.facetCounts['/תנך'], 1);
 
           if (toggle) {
@@ -242,14 +237,16 @@ void main() {
           expect(bloc.state.currentFacets, scope);
           expect(bloc.state.searchScopeFacets, scope);
           expect(bloc.state.totalResults, 1);
-          expect(bloc.state.results.map((result) => result.filePath), ['id:1']);
+          expect(bloc.state.loadedResults.map((result) => result.filePath), [
+            'id:1',
+          ]);
           expect(_tree(tester).facetCounts['/תנך'], 1);
           expect(_tree(tester).facetCounts['/תנך/id:2'], isNull);
 
           _tree(tester).onSetFacet('/');
           await tester.pumpAndSettle();
           expect(bloc.state.currentFacets, scope);
-          expect(bloc.state.results.single.filePath, 'id:1');
+          expect(bloc.state.loadedResults.single.filePath, 'id:1');
         },
       );
     }
@@ -293,7 +290,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(bloc.state.results.map((result) => result.filePath), [
+        expect(bloc.state.loadedResults.map((result) => result.filePath), [
           'id:1',
           'id:2',
         ]);
@@ -302,7 +299,7 @@ void main() {
         _tree(tester).onSetFacet('/תנך/id:1');
         await tester.pumpAndSettle();
         expect(bloc.state.totalResults, 1);
-        expect(bloc.state.results.single.filePath, 'id:1');
+        expect(bloc.state.loadedResults.single.filePath, 'id:1');
         expect(bloc.state.searchScopeFacets, scope);
         expect(_tree(tester).facetCounts['/תנך/id:2'], 1);
 
@@ -310,7 +307,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(repository.requests.last.facets.toSet(), scope.toSet());
         expect(bloc.state.totalResults, 2);
-        expect(bloc.state.results.map((result) => result.filePath), [
+        expect(bloc.state.loadedResults.map((result) => result.filePath), [
           'id:1',
           'id:2',
         ]);
@@ -320,7 +317,7 @@ void main() {
 
         _tree(tester).onToggleFacet('/תנך/id:2');
         await tester.pumpAndSettle();
-        expect(bloc.state.results.single.filePath, 'id:1');
+        expect(bloc.state.loadedResults.single.filePath, 'id:1');
         _tree(tester).onToggleFacet('/תנך/id:1');
         await tester.pumpAndSettle();
         expect(bloc.state.currentFacets, scope);

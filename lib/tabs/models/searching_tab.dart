@@ -417,7 +417,6 @@ class SearchingTab extends OpenedTab {
     const defaultConfig = SearchConfiguration();
     final distanceJson = json['distance'];
     final searchModeIndex = json['searchMode'];
-    final numResultsJson = json['numResults'];
     final sortByIndex = json['sortBy'];
     final rawCurrentFacets = json['currentFacets'];
     final rawScopeFacets = json['searchScopeFacets'];
@@ -431,9 +430,6 @@ class SearchingTab extends OpenedTab {
             searchModeIndex < SearchMode.values.length)
         ? SearchMode.values[searchModeIndex]
         : defaultConfig.searchMode;
-    final initialNumResults = numResultsJson is int
-        ? numResultsJson
-        : defaultConfig.numResults;
     final initialSortBy =
         (sortByIndex is int &&
             sortByIndex >= 0 &&
@@ -477,7 +473,6 @@ class SearchingTab extends OpenedTab {
       distance: initialDistance,
       proximityScope: initialProximityScope,
       searchMode: initialMode,
-      numResults: initialNumResults,
       sortBy: initialSortBy,
       resultGrouping: initialGrouping,
       currentFacets: initialCurrentFacets,
@@ -667,7 +662,6 @@ class SearchingTab extends OpenedTab {
       'distance': config.distance,
       'proximityScope': config.proximityScope.index,
       'searchMode': config.searchMode.index,
-      'numResults': config.numResults,
       'sortBy': config.sortBy.index,
       'resultGrouping': config.resultGrouping.index,
       'currentFacets': config.currentFacets,

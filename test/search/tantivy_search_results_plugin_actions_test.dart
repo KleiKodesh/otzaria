@@ -9,6 +9,7 @@ import 'package:otzaria/search/bloc/search_event.dart';
 import 'package:otzaria/search/bloc/search_state.dart';
 import 'package:otzaria/search/models/search_configuration.dart';
 import 'package:otzaria/search/models/search_query_snapshot.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 import 'package:otzaria/search/view/personal_notes_results_section.dart';
 import 'package:otzaria/search/view/plugin_search_results_actions.dart';
 import 'package:otzaria/search/view/tantivy_search_results.dart';
@@ -16,6 +17,7 @@ import 'package:otzaria/settings/engine/settings_bloc.dart';
 import 'package:otzaria/settings/engine/settings_event.dart';
 import 'package:otzaria/settings/engine/settings_state.dart';
 import 'package:otzaria/tabs/models/searching_tab.dart';
+import 'package:otzaria/widgets/layout/result_card_frame.dart';
 
 class _MockSettingsBloc extends MockBloc<SettingsEvent, SettingsState>
     implements SettingsBloc {}
@@ -195,19 +197,32 @@ void main() {
       );
     });
 
-    testWidgets('יש עוד תוצאות לטעון: אין כפתור אחרי הרשימה', (tester) async {
+    testWidgets('יש שורות שעוד לא נטענו: הכפתור רק אחרי האחרונה שבהן', (
+      tester,
+    ) async {
       registerAction();
       await pumpResults(
         tester,
         SearchState(
           searchQuery: 'בדיקה',
-          totalResults: 5,
-          results: twoResults(),
+          totalResults: 40,
+          results: SearchResultRows(40, 0, twoResults()),
         ),
       );
 
       expect(find.text('ספר 2'), findsOneWidget);
       expect(find.text(actionLabel), findsNothing);
+
+      await tester.drag(
+        find.byType(CustomScrollView),
+        const Offset(0, -100000),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(actionLabel), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text(actionLabel)).dy,
+        greaterThan(tester.getTopLeft(find.byType(ResultCardFrame).last).dy),
+      );
     });
 
     testWidgets('הספירה עדיין בעיצומה: אין כפתור', (tester) async {

@@ -343,7 +343,7 @@ void main() {
     expect(scroll.offset, offset);
 
     next.complete({
-      for (final result in results) result.segment.toInt(): 'פרשת לך לך',
+      for (final result in results) result!.segment.toInt(): 'פרשת לך לך',
     });
     await pumpLabels(tester);
     expect(find.textContaining('· פרשת לך לך'), findsWidgets);

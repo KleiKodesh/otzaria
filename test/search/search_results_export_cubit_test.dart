@@ -9,6 +9,7 @@ import 'package:otzaria/search/utils/search_result_book_display.dart';
 import 'package:otzaria/search/utils/search_results_export_formatter.dart';
 import 'package:otzaria/settings/engine/settings_state.dart';
 import 'package:otzaria/search/models/search_engine_types.dart';
+import 'package:otzaria_search/seforim_db.dart' show SearchEndedError;
 
 import 'search_results_export_test_support.dart';
 
@@ -45,7 +46,6 @@ void main() {
     grouping: ResultGrouping.identicalText,
     anyOrder: true,
     cancelRequestId: -100,
-    expectedSnapshot: 'original-index',
   );
 
   SearchResultsExportCubit create(
@@ -61,6 +61,7 @@ void main() {
       query: request.query,
       total: total,
       request: request,
+      snapshot: 'index-one',
       repository: repository,
       formatResult: format ?? (result) async => result.reference,
       pageSize: pageSize,
@@ -93,12 +94,13 @@ void main() {
     // קריאה חוזרת אינה משכפלת את התוכן או פותחת שוב את העמודים.
     await export.load();
     expect(repository.pages, hasLength(3));
+    expect(repository.exports, hasLength(1));
   });
 
   test('צילום האפשרויות נשמר, איחוד מורחב וביטול מקבל מזהה נפרד', () async {
     final repository = ExportTestRepository((_) async => [exportResult(1)]);
     await create(repository, total: 1).load();
-    final page = repository.pages.single;
+    final page = repository.exports.single;
     expect(page.query, request.query);
     expect(page.facets, request.facets);
     expect(page.order, request.order);
@@ -119,7 +121,6 @@ void main() {
     expect(page.matchNikud, isTrue);
     expect(page.matchTaamim, isTrue);
     expect(page.anyOrder, isTrue);
-    expect(page.expectedSnapshot, 'original-index');
     expect(page.grouping, isNull);
     expect(page.cancelRequestId, isNotNull);
     expect(page.cancelRequestId, isNot(request.cancelRequestId));
@@ -183,7 +184,7 @@ void main() {
 
   test('שינוי דור משאיר רק את העמוד המאומת ומסמן ייצוא חלקי', () async {
     final repository = ExportTestRepository((r) async {
-      if (r.offset > 0) throw const SearchSnapshotChanged();
+      if (r.offset > 0) throw SearchEndedError('closed');
       return [exportResult(1), exportResult(2)];
     });
     final export = create(repository);
@@ -198,14 +199,9 @@ void main() {
     final protectionRequested = Completer<void>();
     final protection = Completer<BookProtection>();
     final results = List.generate(3, (i) => exportResult(i + 1));
-    final repository =
-        ExportTestRepository(
-            (r) async => results.skip(r.offset).take(r.limit).toList(),
-          )
-          ..onVerifySnapshot = (expected) async {
-            expect(expected, request.expectedSnapshot);
-            if (sourceChanged) throw const SearchSnapshotChanged();
-          };
+    final repository = ExportTestRepository(
+      (r) async => results.skip(r.offset).take(r.limit).toList(),
+    )..onIsCurrent = () async => !sourceChanged;
     final formatter = SearchResultsExportFormatter(
       settings: SettingsState.initial(),
       unavailableText: 'טקסט לא זמין',
@@ -240,10 +236,11 @@ void main() {
         ExportTestRepository(
             (r) async => results.skip(r.offset).take(r.limit).toList(),
           )
-          ..onVerifySnapshot = (_) async {
-            if (++checked == 1) return;
+          ..onIsCurrent = () async {
+            if (++checked == 1) return true;
             verificationStarted.complete();
             await verification.future;
+            return true;
           };
     final export = create(repository);
     final loading = export.load();
@@ -283,7 +280,7 @@ void main() {
     expect(export.state.isLoading, isFalse);
     expect(export.state.text, 'סימן 1\n\nסימן 2');
     expect(export.state.warnings, {SearchResultsExportWarning.cancelled});
-    expect(repository.cancelled, [repository.pages.first.cancelRequestId]);
+    expect(repository.cancelled, [repository.exports.single.cancelRequestId]);
     expect(repository.cancelled, isNot(contains(request.cancelRequestId)));
 
     pending.complete([exportResult(3)]);
@@ -419,21 +416,20 @@ void main() {
     },
   );
 
-  test('copyWith שומר snapshot ומזהה ביטול ויכול גם להחליפם או לנקותם', () {
+  test('אינדקס שהשתנה מאז שהתוצאות הוצגו אינו מיוצא', () async {
+    final repository = ExportTestRepository((_) async => [exportResult(1)])
+      ..snapshot = 'index-two';
+    final export = create(repository, total: 1);
+    await export.load();
+    expect(repository.pages, isEmpty);
+    expect(export.state.collected, 0);
+    expect(export.state.warnings, {SearchResultsExportWarning.indexChanged});
+  });
+
+  test('copyWith שומר מזהה ביטול ויכול גם להחליפו או לנקותו', () {
     final original = request.copyWith(limit: 3);
     expect(original.cancelRequestId, -100);
-    expect(original.expectedSnapshot, 'original-index');
-    final replaced = original.copyWith(
-      cancelRequestId: 42,
-      expectedSnapshot: 'new',
-    );
-    expect(replaced.cancelRequestId, 42);
-    expect(replaced.expectedSnapshot, 'new');
-    final cleared = replaced.copyWith(
-      cancelRequestId: null,
-      expectedSnapshot: null,
-    );
-    expect(cleared.cancelRequestId, isNull);
-    expect(cleared.expectedSnapshot, isNull);
+    expect(original.copyWith(cancelRequestId: 42).cancelRequestId, 42);
+    expect(original.copyWith(cancelRequestId: null).cancelRequestId, isNull);
   });
 }

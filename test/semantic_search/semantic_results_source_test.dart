@@ -16,11 +16,14 @@ import 'package:otzaria/semantic_search/models/semantic_result_item.dart';
 import 'package:otzaria/semantic_search/repository/semantic_results_source.dart';
 import 'package:otzaria/semantic_search/services/semantic_fallback_log.dart';
 import 'package:otzaria/semantic_search/models/semantic_engine_types.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 
 import '../support/search_engine_test_init.dart';
 import 'semantic_test_support.dart';
 
-/// מנוע מילולי שמחזיר [total] תוצאות, בעמודים לפי הבקשה.
+import '../support/result_lists.dart';
+
+/// מנוע מילולי שמוצא [total] תוצאות.
 class _LexicalEngine extends Fake implements SearchEngineOperations {
   _LexicalEngine(this.total, {this.groupCount});
 
@@ -30,31 +33,32 @@ class _LexicalEngine extends Fake implements SearchEngineOperations {
   @override
   void primeHighlightPattern(SearchEngineRequest request) {}
 
+  int searches = 0;
+
   @override
-  Future<SearchPageResult> searchAndCountExact(
-    SearchEngineRequest request,
-  ) async {
-    final shown = (groupCount ?? total) - request.offset;
-    return SearchPageResult(
-      totalCount: total,
-      groupCount: groupCount,
-      truncated: false,
-      results: [
-        for (var i = 0; i < shown.clamp(0, request.limit); i++)
-          SearchResult(
-            title: 'ספר',
-            reference: 'ספר, א',
-            text: 'טקסט',
-            id: BigInt.from(request.offset + i),
-            segment: BigInt.from(request.offset + i),
-            isPdf: false,
-            filePath: 'id:${request.offset + i}',
-            mergedCount: 1,
-            merged: const [],
-            textStatus: ose.TextStatus.ok,
-            continuesToNextLine: false,
-          ),
-      ],
+  Stream<SearchResultList> search(SearchEngineRequest request) {
+    searches++;
+    return Stream.value(
+      FakeResultList(
+        [
+          for (var i = 0; i < (groupCount ?? total); i++)
+            SearchResult(
+              title: 'ספר',
+              reference: 'ספר, א',
+              text: 'טקסט',
+              id: BigInt.from(i),
+              segment: BigInt.from(i),
+              isPdf: false,
+              filePath: 'id:$i',
+              mergedCount: 1,
+              merged: const [],
+              textStatus: ose.TextStatus.ok,
+              continuesToNextLine: false,
+            ),
+        ],
+        hitCount: total,
+        groupCount: groupCount,
+      ),
     );
   }
 }
@@ -272,7 +276,9 @@ Future<void> main() async {
     }
 
     test('hasMore לפי הספירה, עד העמוד האחרון', () async {
-      expect(await pages(_LexicalEngine(7), 3), [true, true, false]);
+      final engine = _LexicalEngine(7);
+      expect(await pages(engine, 3), [true, true, false]);
+      expect(engine.searches, 1, reason: 'העמודים נקראים מאותו חיפוש');
       expect(await pages(_LexicalEngine(6), 3), [true, false]);
     }, skip: engineReady ? false : searchEngineSkipReason);
 

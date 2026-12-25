@@ -21,8 +21,10 @@ import 'package:otzaria/settings/engine/settings_event.dart';
 import 'package:otzaria/settings/engine/settings_state.dart';
 import 'package:otzaria/tabs/models/searching_tab.dart';
 import 'package:otzaria/search/models/search_engine_types.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 
 import '../helpers/memory_settings_cache.dart';
+import '../support/result_lists.dart';
 
 class _MockLibraryBloc extends MockBloc<LibraryEvent, LibraryState>
     implements LibraryBloc {}
@@ -37,10 +39,7 @@ class _BooksRepository extends SearchRepository {
   _BooksRepository(this.books);
 
   @override
-  Stream<SearchStreamUpdate> searchTextsStreamWithCounts(
-    SearchEngineRequest request, {
-    int chunkSize = 50,
-  }) {
+  Stream<SearchResultList> searchLists(SearchEngineRequest request) {
     requests.add(request);
     final categories = FacetHelper.categoryFacetsOf(request.facets);
     final matchingBooks = books.where(
@@ -68,11 +67,9 @@ class _BooksRepository extends SearchRepository {
         ),
     ];
     return Stream.value(
-      SearchStreamUpdate(
-        totalCount: results.length,
+      FakeResultList(
+        results,
         bookCounts: {for (final result in results) result.filePath: 1},
-        results: results,
-        truncated: false,
       ),
     );
   }
@@ -250,7 +247,7 @@ void main() {
 
       await tester.tap(_folderRow('רשב"א'));
       await tester.pumpAndSettle();
-      expect(bloc.state.results.single.filePath, 'id:1');
+      expect(bloc.state.loadedResults.single.filePath, 'id:1');
       expect(_folderRow('בית יוסף'), findsOneWidget);
     },
   );

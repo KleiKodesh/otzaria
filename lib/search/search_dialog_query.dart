@@ -27,7 +27,6 @@ Map<String, dynamic> pluginSearchRequest({
   'query': query,
   'mode': mode.name,
   'order': configuration.sortBy.name,
-  'limit': configuration.numResults,
   'distance': distance,
   'facets': facets,
   if (normalizedParameters.searchOptions.isNotEmpty)

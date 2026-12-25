@@ -740,7 +740,6 @@ class _Scenario {
       initialConfiguration: const SearchConfiguration(
         searchMode: SearchMode.exact,
         distance: 0,
-        numResults: 100,
         resultGrouping: ResultGroupingMode.none,
         anyOrder: false,
       ),

@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:otzaria/search/models/search_engine_types.dart';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -15,8 +16,10 @@ import 'package:otzaria/tabs/models/combined_tab.dart';
 import 'package:otzaria/tabs/models/searching_tab.dart';
 import 'package:otzaria/tabs/models/tab.dart';
 import 'package:otzaria/tabs/tabs_repository.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 
 import '../test_helpers/memory_cache_provider.dart';
+import '../support/result_lists.dart';
 
 SearchResult _result(int id) => SearchResult(
   id: BigInt.from(id),
@@ -35,27 +38,17 @@ SearchResult _result(int id) => SearchResult(
 /// repository שבו כל קריאה לחיפוש מחזירה את ה-controller שהטסט שולט בו, כך
 /// שהטסט קובע מתי החיפוש מסתיים, ואם הוא נכשל.
 class _ScriptedRepository extends SearchRepository {
-  final List<StreamController<SearchStreamUpdate>> streams = [];
+  final List<StreamController<ScriptedUpdate>> streams = [];
   final List<SearchEngineRequest> requests = [];
-  int loadMoreCalls = 0;
 
-  StreamController<SearchStreamUpdate> get last => streams.last;
+  StreamController<ScriptedUpdate> get last => streams.last;
 
   @override
-  Stream<SearchStreamUpdate> searchTextsStreamWithCounts(
-    SearchEngineRequest request, {
-    int chunkSize = 50,
-  }) {
+  Stream<SearchResultList> searchLists(SearchEngineRequest request) {
     requests.add(request);
-    final controller = StreamController<SearchStreamUpdate>();
+    final controller = StreamController<ScriptedUpdate>();
     streams.add(controller);
-    return controller.stream;
-  }
-
-  @override
-  Future<List<SearchResult>> searchTexts(SearchEngineRequest request) async {
-    loadMoreCalls++;
-    return const [];
+    return listsFromUpdates(controller.stream);
   }
 }
 
@@ -68,14 +61,14 @@ class _TabsRepository extends TabsRepository {
 
 /// מסיים חיפוש: מונה סופי ותוצאות, ואז סוגר את הזרם.
 Future<void> _finish(
-  StreamController<SearchStreamUpdate> stream, {
+  StreamController<ScriptedUpdate> stream, {
   required int total,
   List<SearchResult> results = const [],
   int? groups,
   bool truncated = false,
 }) async {
   stream.add(
-    SearchStreamUpdate(
+    ScriptedUpdate(
       totalCount: total,
       groupCount: groups,
       results: results,
@@ -99,8 +92,6 @@ Future<void> main() async {
   }) => SearchConfiguration(
     currentFacets: facets,
     searchScopeFacets: facets,
-    // מונה שקטן מ-numResults מיושר למה שהוחזר בפועל; מעל הסף הוא נשמר.
-    numResults: 1,
     resultGrouping: grouping,
   );
 
@@ -231,16 +222,16 @@ Future<void> main() async {
       expect(completions, isEmpty);
     });
 
-    test('"טען עוד" הוא המשך של אותו חיפוש ואינו נפלט שוב', () async {
+    test('גלילה היא המשך של אותו חיפוש ואינה נפלטת שוב', () async {
       build().add(UpdateSearchQuery('מיל'));
       await pumpEventQueue();
       await _finish(repository.last, total: 3, results: [_result(1)]);
       expect(completions, hasLength(1));
 
-      bloc.add(LoadMoreResults());
+      bloc.add(ShowResultRows(0, 1));
       await pumpEventQueue();
 
-      expect(repository.loadMoreCalls, 1);
+      expect(repository.requests, hasLength(1));
       expect(completions, hasLength(1));
     });
 
@@ -249,7 +240,7 @@ Future<void> main() async {
       await pumpEventQueue();
       await _finish(repository.last, total: 1, results: [_result(1)]);
 
-      bloc.add(UpdateNumResults(50));
+      bloc.add(UpdateSortOrder(ResultsOrder.relevance));
       await pumpEventQueue();
       await _finish(repository.last, total: 1, results: [_result(1)]);
 
@@ -462,7 +453,7 @@ Future<void> main() async {
       tab.searchBloc.add(UpdateSearchQuery('מיל'));
       await tester.pump();
       repository.last.add(
-        SearchStreamUpdate(totalCount: 0, results: [], truncated: false),
+        ScriptedUpdate(totalCount: 0, results: [], truncated: false),
       );
       unawaited(repository.last.close());
       await tester.pump();
@@ -485,7 +476,7 @@ Future<void> main() async {
         tab.searchBloc.add(UpdateSearchQuery(query));
         await tester.pump();
         repository.last.add(
-          SearchStreamUpdate(totalCount: 0, results: [], truncated: false),
+          ScriptedUpdate(totalCount: 0, results: [], truncated: false),
         );
         unawaited(repository.last.close());
         await tester.pump();
@@ -513,7 +504,7 @@ Future<void> main() async {
       expect(bloc.state.tabs.single, same(second));
       expect(first.searchBloc.isClosed, isFalse);
       closingSearch.add(
-        SearchStreamUpdate(totalCount: 0, results: [], truncated: false),
+        ScriptedUpdate(totalCount: 0, results: [], truncated: false),
       );
       unawaited(closingSearch.close());
       await tester.pump();

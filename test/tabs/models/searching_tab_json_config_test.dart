@@ -83,7 +83,6 @@ void main() {
         const SearchConfiguration(
           searchMode: SearchMode.exact,
           distance: 4,
-          numResults: 300,
           resultGrouping: ResultGroupingMode.sameSection,
           currentFacets: ['/תנך'],
           searchScopeFacets: ['/תנך'],
@@ -95,7 +94,6 @@ void main() {
       expect(restored.resultGrouping, ResultGroupingMode.sameSection);
       expect(restored.searchMode, SearchMode.exact);
       expect(restored.distance, 4);
-      expect(restored.numResults, 300);
       expect(restored.currentFacets, ['/תנך']);
     });
   });

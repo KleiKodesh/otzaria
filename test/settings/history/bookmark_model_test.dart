@@ -144,7 +144,6 @@ void main() {
       resultGrouping: ResultGroupingMode.sameSection,
       regexEnabled: true,
       caseSensitive: true,
-      numResults: 250,
     );
 
     final bookmark = Bookmark(
@@ -170,7 +169,6 @@ void main() {
     expect(restoredConfig.resultGrouping, ResultGroupingMode.sameSection);
     expect(restoredConfig.regexEnabled, isTrue);
     expect(restoredConfig.caseSensitive, isTrue);
-    expect(restoredConfig.numResults, 250);
   });
 
   test(

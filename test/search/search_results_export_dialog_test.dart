@@ -35,7 +35,6 @@ void main() {
       request: const SearchEngineRequest(
         query: 'שלום עולם',
         facets: ['/'],
-        expectedSnapshot: 'one',
       ),
       repository: repository,
       pageSize: 2,

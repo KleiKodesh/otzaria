@@ -169,14 +169,17 @@ void main() {
         );
         await waitForPersonalNotesUi(
           tester,
-          () => host.search.state.currentFacets.single == '/מדף',
+          () =>
+              host.search.state.currentFacets.single == '/מדף' &&
+              host.bookSearchCalls > initialBookCalls &&
+              !host.search.state.isLoading,
         );
         expect(
           host.search.state.executedQuery!.configuration.currentFacets,
           ['/מדף'],
           reason: 'Facet narrowing must publish the executed query snapshot.',
         );
-        expect(host.bookSearchCalls, initialBookCalls);
+        expect(host.bookSearchCalls, initialBookCalls + 1);
         await waitForPersonalNotesUi(
           tester,
           () =>
@@ -190,7 +193,7 @@ void main() {
                   .isEmpty,
         );
         expect(host.tab.personalNotesCount.value?.total, 4);
-        expect(host.engine.lastRequest!.facets, ['/']);
+        expect(host.engine.lastRequest!.facets, ['/מדף']);
         expect(
           find.byKey(const ValueKey('personal-note-result-source')),
           findsOneWidget,
@@ -220,15 +223,16 @@ void main() {
           find.byKey(const ValueKey('personal-note-result-source')),
           findsOneWidget,
         );
-        expect(host.bookSearchCalls, initialBookCalls);
+        expect(host.bookSearchCalls, initialBookCalls + 1);
         host.search.add(SetFacet('/'));
         await waitForPersonalNotesUi(
           tester,
           () =>
               host.tab.personalNotesCount.value?.total == 4 &&
+              host.bookSearchCalls > initialBookCalls + 1 &&
               !host.search.state.isLoading,
         );
-        expect(host.bookSearchCalls, initialBookCalls + 1);
+        expect(host.bookSearchCalls, initialBookCalls + 2);
         expect(tester.takeException(), isNull);
       } finally {
         await host.dispose(tester);

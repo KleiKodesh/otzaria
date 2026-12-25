@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:otzaria/search/models/search_engine_types.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/data/data_providers/file_system_data_provider.dart';
@@ -10,104 +9,30 @@ import 'package:otzaria/models/books.dart';
 import 'package:otzaria/search/bloc/search_bloc.dart';
 import 'package:otzaria/search/bloc/search_event.dart';
 import 'package:otzaria/search/models/search_configuration.dart';
+import 'package:otzaria/search/models/search_engine_types.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 import 'package:otzaria/search/search_engine_gateway.dart';
 import 'package:otzaria/search/search_repository.dart';
+import 'package:otzaria/search/seforim/seforim_backend.dart';
 import 'package:otzaria/settings/engine/app_settings_store.dart';
+import 'package:otzaria_search/seforim_db.dart' show SearchEndedError;
 
 import '../helpers/memory_settings_cache.dart';
 import '../support/recording_search_engine.dart';
+import '../support/result_lists.dart';
 import '../support/search_engine_test_init.dart';
 
+/// רשימה שהאינדקס שלה השתנה או שנעצרה: החיפוש רץ שוב מעצמו, והמשתמש נשאר
+/// במקומו גם כשההרצה החוזרת נכשלת.
 Future<void> main() async {
   TestWidgetsFlutterBinding.ensureInitialized();
   final ready = await tryInitSearchEngine();
 
-  group('SearchRepository snapshots', () {
-    late _SnapshotEngine engine;
-    late SearchRepository repository;
-
-    setUp(() {
-      engine = _SnapshotEngine();
-      repository = SearchRepository(engineProvider: () async => engine);
-    });
-    tearDown(() => engine.finishPending());
-
-    test('העדכון הראשון שומר ספירות וקבוצות בלי להוסיף מנה', () async {
-      final updates = repository
-          .searchTextsStreamWithCounts(_request())
-          .toList();
-      await _until(() => engine.streams.isNotEmpty);
-      const first = SearchStreamUpdate(
-        totalCount: 7,
-        groupCount: 3,
-        bookCounts: {'id:1': 7},
-        results: [],
-        truncated: true,
-      );
-      final chunk = _chunk('first');
-      engine.streams.single.controller.add(first);
-      engine.streams.single.controller.add(chunk);
-      await engine.streams.single.controller.close();
-      final received = await updates;
-      expect(received, hasLength(2));
-      final captured = received.first as SearchSnapshotUpdate;
-      expect(captured.snapshot, 'one');
-      expect(captured.update, same(first));
-      expect(captured.totalCount, 7);
-      expect(captured.groupCount, 3);
-      expect(captured.bookCounts, {'id:1': 7});
-      expect(captured.truncated, isTrue);
-      expect(received.last, same(chunk));
-    });
-
-    test('זרם ריק, כמו זרם שבוטל, אינו מקבל אירוע snapshot', () async {
-      final updates = repository
-          .searchTextsStreamWithCounts(_request())
-          .toList();
-      await _until(() => engine.streams.isNotEmpty);
-      await engine.streams.single.controller.close();
-      expect(await updates, isEmpty);
-    });
-
-    test('דור שהשתנה לפני הדפדוף עוצר לפני קריאת העמוד', () async {
-      engine.snapshot = 'two';
-      engine.immediatePage = [_result('must-not-append')];
-      await expectLater(
-        repository.searchTexts(_request(snapshot: 'one')),
-        throwsA(isA<SearchSnapshotChanged>()),
-      );
-      expect(engine.pages, isEmpty);
-    });
-
-    test('דור שהשתנה בזמן הדפדוף פוסל גם עמוד שכבר חזר', () async {
-      final page = repository.searchTexts(_request(snapshot: 'one'));
-      final rejected = expectLater(page, throwsA(isA<SearchSnapshotChanged>()));
-      await _until(() => engine.pages.isNotEmpty);
-      engine.snapshot = 'two';
-      engine.pages.single.result.complete([_result('must-not-append')]);
-      await rejected;
-    });
-
-    test('מנוע בלי snapshot ממשיך חיפוש רגיל אך אינו מאשר עמוד נתון', () async {
-      final legacy = RecordingSearchEngine();
-      final repository = SearchRepository(engineProvider: () async => legacy);
-      await expectLater(
-        repository.searchTexts(_request(snapshot: 'one')),
-        throwsA(isA<SearchSnapshotChanged>()),
-      );
-      expect(legacy.lastRequest, isNull);
-      expect(await repository.searchTexts(_request()), isEmpty);
-      final updates = await repository
-          .searchTextsStreamWithCounts(_request())
-          .toList();
-      expect(updates.single, isNot(isA<SearchSnapshotUpdate>()));
-    });
-  }, skip: ready ? false : searchEngineSkipReason);
-
-  group('SearchBloc paging snapshots', () {
+  group('הרצה חוזרת אוטומטית', () {
     late _SnapshotEngine engine;
     late _CountingIndex index;
-    SearchBloc? bloc;
+    late TantivyDataProvider previousIndex;
+    late SearchBloc search;
 
     setUpAll(() async {
       await Settings.init(cacheProvider: MemorySettingsCache());
@@ -118,6 +43,7 @@ Future<void> main() async {
 
     setUp(() {
       engine = _SnapshotEngine();
+      previousIndex = TantivyDataProvider.instance;
       TantivyDataProvider.instance = index = _CountingIndex();
       DataRepository.instance.library = Future.value(
         Library(categories: [])
@@ -125,148 +51,229 @@ Future<void> main() async {
       );
     });
     tearDown(() async {
-      final closed = bloc?.close();
-      await engine.finishPending();
+      final closed = search.close();
+      for (final call in engine.searches) {
+        await call.controller.close();
+      }
       for (final count in index.counts) {
         if (!count.isCompleted) count.complete({});
       }
       await closed;
-      bloc = null;
+      TantivyDataProvider.instance = previousIndex;
       DataRepository.instance.invalidateLibraryCache();
     });
 
-    SearchBloc create([
-      SearchConfiguration configuration = const SearchConfiguration(
-        numResults: 1,
-      ),
-    ]) => bloc = SearchBloc(
+    void create([
+      SearchConfiguration configuration = const SearchConfiguration(),
+    ]) => search = SearchBloc(
       repository: SearchRepository(engineProvider: () async => engine),
       initialConfiguration: configuration,
     );
 
-    Future<void> finish(int stream, String text, {int total = 3}) async {
-      await _finish(engine.streams[stream], text, total: total);
-      await _until(() => !bloc!.state.isLoading);
+    /// מסיים את החיפוש ה-[number] עם [count] שורות `[name]-0`, `[name]-1`...
+    Future<void> finish(int number, String name, {int count = 300}) async {
+      final call = engine.searches[number];
+      call.controller.add(
+        ScriptedUpdate(
+          results: _rows(name, count),
+          groupCount: call.request.grouping == null ? null : count,
+          bookCounts: {'id:1': count},
+        ),
+      );
+      await call.controller.close();
+      await _until(() => !search.state.isLoading);
     }
 
-    test('דור יציב מצרף את העמוד הבא באותו offset', () async {
-      final search = create();
+    Future<void> searched(int count) =>
+        _until(() => engine.searches.length == count);
+
+    test('אינדקס שהשתנה: רשימה חדשה באותו מקום, והישנה מוצגת עד אז', () async {
+      create();
       search.add(UpdateSearchQuery('שלום'));
-      await _until(() => engine.streams.length == 1);
-      await finish(0, 'first');
-      search.add(LoadMoreResults());
-      await _until(() => engine.pages.length == 1);
-      expect(engine.pages.single.request.expectedSnapshot, 'one');
-      expect(engine.pages.single.request.offset, 1);
-      engine.pages.single.result.complete([_result('second')]);
+      await searched(1);
+      await finish(0, 'ישן');
+      search.add(const ShowResultRows(100, 110));
+      await _until(() => search.state.results[105] != null);
+      expect(engine.searches, hasLength(1), reason: 'גלילה אינה חיפוש');
+
+      engine.snapshot = 'two';
+      search.add(const ShowResultRows(200, 210));
+      await searched(2);
+      expect(search.state.isLoading, isTrue);
+      expect(search.state.results, hasLength(300));
+      expect(search.state.results[105]?.text, 'ישן-105');
+      expect(search.state.totalResults, 300);
+
+      engine.searches.last.controller.add(
+        ScriptedUpdate(results: _rows('חדש', 10)),
+      );
+      await pumpEventQueue();
+      expect(search.state.results, hasLength(300), reason: 'עוד לא שלמה');
+
+      engine.searches.last.controller.add(
+        ScriptedUpdate(results: _rows('חדש', 390)),
+      );
+      await engine.searches.last.controller.close();
       await _until(() => !search.state.isLoading);
-      expect(search.state.results.map((r) => r.text), ['first', 'second']);
-      expect(engine.streams, hasLength(1));
+      expect(search.state.results, hasLength(400));
+      for (var row = 200; row < 210; row++) {
+        expect(search.state.results[row]?.text, startsWith('חדש-'));
+      }
+      expect(search.state.results.first, isNull);
+      expect(search.state.errorMessage, isNull);
     });
 
-    test('commit לפני המנה הראשונה אינו מחבר אליה עמוד מדור חדש', () async {
-      final search = create();
-      search.add(UpdateSearchQuery('שלום'));
-      await _until(() => engine.streams.length == 1);
-      // ה-snapshot כבר נלכד, אבל העדכון הראשון עדיין לא נמסר ל-BLoC.
+    test('כל האפשרויות נשמרות, ואינדקס שממשיך להשתנות אינו לולאה', () async {
+      const configuration = SearchConfiguration(
+        distance: 4,
+        sortBy: ResultsOrder.catalogue,
+        anyOrder: true,
+        wordMatchMode: WordMatchMode.atLeast,
+        wordMatchCount: 2,
+        resultGrouping: ResultGroupingMode.sameSection,
+      );
+      create(configuration);
+      search.add(
+        UpdateSearchQuery(
+          'אור עולם',
+          negativeQuery: 'חשך',
+          customSpacing: {'0-1': '3'},
+          alternativeWords: {
+            0: ['אורה'],
+          },
+          searchOptions: {
+            'אור_0': {'קידומות': true},
+          },
+          negativeCustomSpacing: {'0-1': '2'},
+          negativeAlternativeWords: {
+            0: ['חושך'],
+          },
+          negativeSearchOptions: {
+            'חשך_0': {'סיומות': true},
+          },
+        ),
+      );
+      await searched(1);
+      await finish(0, 'ישן');
+      final original = engine.searches.first.request;
+
       engine.snapshot = 'two';
-      await finish(0, 'first-generation');
-      search.add(LoadMoreResults());
-      await _until(() => engine.streams.length == 2);
-      expect(engine.pages, isEmpty);
-      expect(search.state.results, isEmpty);
-      await finish(1, 'fresh-first');
-      search.add(LoadMoreResults());
-      await _until(() => engine.pages.length == 1);
-      expect(engine.pages.single.request.expectedSnapshot, 'two');
-      engine.pages.single.result.complete([_result('fresh-second')]);
-      await _until(() => !search.state.isLoading);
-      expect(search.state.results.map((r) => r.text), [
-        'fresh-first',
-        'fresh-second',
-      ]);
+      search.add(const ShowResultRows(100, 110));
+      await searched(2);
+      final again = engine.searches.last.request;
+      expect(_inputs(again), _inputs(original));
+      expect(again.cancelRequestId, isNot(original.cancelRequestId));
+      expect(engine.cancelled, contains(original.cancelRequestId));
+      expect(search.state.configuration, configuration);
+
+      // האינדקס השתנה גם בזמן ההרצה החוזרת: חיפוש נוסף רק בגלילה אל שורות
+      // שאינן טעונות, ואחד לכל גלילה.
+      engine.snapshot = 'three';
+      await finish(1, 'חדש');
+      search.add(const ShowResultRows(100, 110));
+      await pumpEventQueue(times: 50);
+      expect(engine.searches, hasLength(2));
+      search.add(const ShowResultRows(200, 210));
+      await searched(3);
+      await finish(2, 'שלישי');
+      await pumpEventQueue(times: 50);
+      expect(engine.searches, hasLength(3));
+      expect(search.state.results[205]?.text, 'שלישי-205');
+    });
+
+    test('רשימה שנעצרה (SearchEndedError) מוחלפת באותו מקום', () async {
+      create();
+      search.add(UpdateSearchQuery('שלום'));
+      await searched(1);
+      await finish(0, 'ישן');
+      engine.searches.first.ended = true;
+      search.add(const ShowResultRows(150, 160));
+      await searched(2);
+      expect(search.state.results.first?.text, 'ישן-0');
+      await finish(1, 'חדש');
+      expect(search.state.results[155]?.text, 'חדש-155');
+      expect(search.state.errorMessage, isNull);
     });
 
     test(
-      'commit בזמן העמוד מרענן פעם אחת ושומר את כל אפשרויות השאילתה',
+      'הרצה חוזרת שנכשלה: השורות נשארות, והיא רצה כשהספרייה נפתחת',
       () async {
-        const configuration = SearchConfiguration(
-          numResults: 1,
-          distance: 4,
-          sortBy: ResultsOrder.catalogue,
-          anyOrder: true,
-          wordMatchMode: WordMatchMode.atLeast,
-          wordMatchCount: 2,
-          resultGrouping: ResultGroupingMode.sameSection,
-        );
-        final search = create(configuration);
-        search.add(
-          UpdateSearchQuery(
-            'אור עולם',
-            negativeQuery: 'חשך',
-            customSpacing: {'0-1': '3'},
-            alternativeWords: {
-              0: ['אורה'],
-            },
-            searchOptions: {
-              'אור_0': {'קידומות': true},
-            },
-            negativeCustomSpacing: {'0-1': '2'},
-            negativeAlternativeWords: {
-              0: ['חושך'],
-            },
-            negativeSearchOptions: {
-              'חשך_0': {'סיומות': true},
-            },
-          ),
-        );
-        await _until(() => engine.streams.length == 1);
-        await finish(0, 'old-first');
-        final original = engine.streams.first.request;
-        search.add(LoadMoreResults());
-        await _until(() => engine.pages.length == 1);
+        create();
+        search.add(UpdateSearchQuery('שלום'));
+        await searched(1);
+        await finish(0, 'ישן');
+        await _until(() => search.state.facetCounts['/scope'] == 300);
         engine.snapshot = 'two';
-        engine.pages.single.result.complete([_result('discarded-page')]);
-        await _until(() => engine.streams.length == 2);
-        final retry = engine.streams.last.request;
-        expect(_inputs(retry), _inputs(original));
-        expect(retry.cancelRequestId, isNot(original.cancelRequestId));
-        expect(engine.cancelled, contains(original.cancelRequestId));
-        expect(search.state.configuration, configuration);
-        // אינדוקס ממשיך גם בזמן הרענון. לא מתחילה לולאת rerun אוטומטית.
-        engine.snapshot = 'three';
-        await finish(1, 'refreshed-first');
+        search.add(const ShowResultRows(150, 160));
+        await searched(2);
+        engine.searches.last.controller.addError(StateError('held'));
+        await _until(() => !search.state.isLoading);
+
+        void expectKept() {
+          expect(search.state.errorMessage, isNull);
+          expect(search.state.results, hasLength(300));
+          expect(search.state.results.first?.text, 'ישן-0');
+          expect(search.state.totalResults, 300);
+          expect(search.state.facetCounts['/scope'], 300);
+        }
+
+        expectKept();
+        // בנייה מחדש של אותם כרטיסים אינה ניסיון נוסף.
+        search.add(const ShowResultRows(150, 160));
         await pumpEventQueue(times: 50);
-        expect(engine.streams, hasLength(2));
-        expect(search.state.results.map((r) => r.text), ['refreshed-first']);
-        expect(search.state.errorMessage, isNull);
+        expect(engine.searches, hasLength(2));
+
+        SeforimBackend.instance.opened.value++;
+        await searched(3);
+        expectKept();
+        await finish(2, 'חדש');
+        expect(search.state.results[155]?.text, 'חדש-155');
+
+        SeforimBackend.instance.opened.value++;
+        await pumpEventQueue(times: 50);
+        expect(engine.searches, hasLength(3));
       },
     );
 
-    test('שינוי דור מנקה מטמון facets וספירה ישנה אינה מחזירה אותו', () async {
-      final search = create(
+    test('גם ההרצה החוזרת נעצרה: השורות נשארות, בלי חיפוש שלישי', () async {
+      create();
+      search.add(UpdateSearchQuery('שלום'));
+      await searched(1);
+      await finish(0, 'ישן');
+      engine.searches.first.ended = true;
+      search.add(const ShowResultRows(150, 160));
+      await searched(2);
+      engine.searches.last.ended = true;
+      await finish(1, 'חדש');
+      await pumpEventQueue(times: 50);
+      expect(engine.searches, hasLength(2));
+      expect(search.state.errorMessage, isNull);
+      expect(search.state.results.first?.text, 'ישן-0');
+    });
+
+    test('עץ הסינון נשאר עד הספירות החדשות, וספירה ישנה אינה חוזרת', () async {
+      create(
         const SearchConfiguration(
-          numResults: 1,
           currentFacets: ['/scope/id:1'],
           searchScopeFacets: ['/scope'],
         ),
       );
       search.add(UpdateSearchQuery('שלום'));
       await _until(
-        () => engine.streams.length == 1 && index.counts.length == 1,
+        () => engine.searches.length == 1 && index.counts.length == 1,
       );
       index.counts.first.complete({'id:1': 9});
       await _until(() => search.state.facetCounts['/scope'] == 9);
       final cachedSignature = search.facetCountsSignatureForTesting;
       expect(cachedSignature, isNotNull);
-      await finish(0, 'first');
+      await finish(0, 'ישן');
 
       engine.snapshot = 'two';
-      search.add(LoadMoreResults());
+      search.add(const ShowResultRows(100, 110));
       await _until(
-        () => engine.streams.length == 2 && index.counts.length == 2,
+        () => engine.searches.length == 2 && index.counts.length == 2,
       );
-      expect(search.state.facetCounts, isEmpty);
+      expect(search.state.facetCounts['/scope'], 9);
       expect(search.facetCountsSignatureForTesting, isNull);
       search.add(
         ReplaceFacetCounts(
@@ -276,87 +283,35 @@ Future<void> main() async {
         ),
       );
       await pumpEventQueue();
-      expect(search.state.facetCounts, isEmpty);
-      expect(search.facetCountsSignatureForTesting, isNull);
+      expect(search.state.facetCounts['/scope'], 9);
       index.counts.last.complete({'id:1': 2});
+      await finish(1, 'חדש', count: 2);
       await _until(() => search.state.facetCounts['/scope'] == 2);
-      await finish(1, 'fresh-first', total: 2);
-      expect(search.state.facetCounts['/scope'], 2);
     });
 
-    test('שאילתה חדשה בזמן הדפדוף גוברת גם על שגיאת snapshot ישנה', () async {
-      final search = create();
+    test('שאילתה חדשה גוברת על בדיקת אינדקס וקריאת שורות ישנות', () async {
+      create();
       search.add(UpdateSearchQuery('ישן'));
-      await _until(() => engine.streams.length == 1);
-      await finish(0, 'old-first');
-      search.add(LoadMoreResults());
-      await _until(() => engine.pages.length == 1);
-      engine.snapshot = 'two';
+      await searched(1);
+      await finish(0, 'ישן');
+      final checked = engine.nextSnapshot = Completer<String>();
+      search.add(const ShowResultRows(100, 110));
+      await pumpEventQueue();
       search.add(UpdateSearchQuery('חדש'));
-      await _until(() => engine.streams.length == 2);
-      engine.streams.last.controller.add(_chunk('new-first'));
-      await _until(() => search.state.results.isNotEmpty);
-      engine.pages.single.result.complete([_result('old-page')]);
-      await pumpEventQueue(times: 50);
-      expect(engine.streams, hasLength(2));
-      expect(search.state.searchQuery, 'חדש');
-      expect(search.state.results.single.text, 'new-first');
-      expect(search.state.isLoading, isTrue);
-      await engine.streams.last.controller.close();
-      await _until(() => !search.state.isLoading);
-    });
-
-    test(
-      'snapshot ראשוני שהתעכב אינו מחליף את snapshot השאילתה החדשה',
-      () async {
-        final search = create();
-        final delayed = engine.nextSnapshot = Completer<String>();
-        search.add(UpdateSearchQuery('ישן'));
-        await _until(() => engine.snapshotCalls == 1);
-        engine.snapshot = 'two';
-        search.add(UpdateSearchQuery('חדש'));
-        await _until(() => engine.streams.length == 1);
-        await finish(0, 'new-first');
-        delayed.complete('one');
-        await _until(() => engine.streams.length == 2);
-        await _finish(engine.streams.last, 'old-first');
-        expect(search.state.results.single.text, 'new-first');
-        search.add(LoadMoreResults());
-        await _until(() => engine.pages.length == 1);
-        expect(engine.pages.single.request.expectedSnapshot, 'two');
-        engine.pages.single.result.complete([_result('new-second')]);
-        await _until(() => !search.state.isLoading);
-        expect(search.state.results.map((r) => r.text), [
-          'new-first',
-          'new-second',
-        ]);
-      },
-    );
-
-    test('עטיפת snapshot אינה הופכת ספירת התקדמות לספירה סופית', () async {
-      final search = create();
-      search.add(UpdateSearchQuery('שלום'));
-      await _until(() => engine.streams.length == 1);
-      engine.streams.single.controller.add(
-        const SearchCountProgress(foundSoFar: 2, truncated: false),
+      await searched(2);
+      checked.complete('two');
+      engine.searches.last.controller.add(
+        ScriptedUpdate(results: _rows('חדש', 1)),
       );
-      await _until(() => search.state.totalResults == 2);
-      expect(search.state.isCounting, isTrue);
-      await finish(0, 'first');
-      expect(search.state.totalResults, 3);
-      expect(search.state.isCounting, isFalse);
+      await _until(() => search.state.results.length == 1);
+      await pumpEventQueue(times: 50);
+      expect(engine.searches, hasLength(2));
+      expect(search.state.searchQuery, 'חדש');
+      expect(search.state.results.single?.text, 'חדש-0');
+      expect(search.state.isLoading, isTrue);
     });
   }, skip: ready ? false : searchEngineSkipReason);
-
 }
-
-SearchEngineRequest _request({String? snapshot}) => SearchEngineRequest(
-  query: 'שלום',
-  facets: const ['/'],
-  limit: 1,
-  offset: snapshot == null ? 0 : 1,
-  expectedSnapshot: snapshot,
-);
 
 Future<void> _until(bool Function() predicate) async {
   for (var i = 0; i < 100 && !predicate(); i++) {
@@ -365,41 +320,27 @@ Future<void> _until(bool Function() predicate) async {
   expect(predicate(), isTrue);
 }
 
-Future<void> _finish(_StreamCall call, String text, {int total = 3}) async {
-  call.controller.add(
-    SearchStreamUpdate(
-      totalCount: total,
-      groupCount: call.request.grouping == null ? null : total,
-      results: [],
-      truncated: false,
+List<SearchResult> _rows(String name, int count) => [
+  for (var i = 0; i < count; i++)
+    SearchResult(
+      id: BigInt.from(i),
+      title: 'ספר',
+      reference: 'שורה',
+      text: '$name-$i',
+      segment: BigInt.from(i),
+      isPdf: false,
+      filePath: 'id:1',
+      mergedCount: 1,
+      merged: const [],
+      textStatus: TextStatus.ok,
+      continuesToNextLine: false,
     ),
-  );
-  call.controller.add(_chunk(text));
-  await call.controller.close();
-}
-
-SearchStreamUpdate _chunk(String text) =>
-    SearchStreamUpdate(results: [_result(text)], truncated: false);
-
-SearchResult _result(String text) => SearchResult(
-  id: BigInt.from(text.hashCode.abs()),
-  title: 'ספר',
-  reference: 'שורה',
-  text: text,
-  segment: BigInt.zero,
-  isPdf: false,
-  filePath: 'id:1',
-  mergedCount: 1,
-  merged: const [],
-  textStatus: TextStatus.ok,
-  continuesToNextLine: false,
-);
+];
 
 List<Object?> _inputs(SearchEngineRequest r) => [
   r.query,
   r.facets,
   r.limit,
-  r.offset,
   r.order,
   r.searchMode,
   r.distance,
@@ -421,74 +362,44 @@ List<Object?> _inputs(SearchEngineRequest r) => [
   r.anyOrder,
 ];
 
-class _StreamCall {
-  final SearchEngineRequest request;
-  final controller = StreamController<SearchStreamUpdate>();
-  _StreamCall(this.request);
-}
+class _SearchCall {
+  _SearchCall(this.request);
 
-class _PageCall {
   final SearchEngineRequest request;
-  final result = Completer<List<SearchResult>>();
-  _PageCall(this.request);
+  final controller = StreamController<ScriptedUpdate>();
+  bool ended = false;
 }
 
 class _SnapshotEngine extends RecordingSearchEngine
     implements SearchSnapshotEngineOperations {
   String snapshot = 'one';
-  int snapshotCalls = 0;
   Completer<String>? nextSnapshot;
-  List<SearchResult>? immediatePage;
-  final streams = <_StreamCall>[];
-  final pages = <_PageCall>[];
+  final searches = <_SearchCall>[];
   final cancelled = <int>[];
 
   @override
   Future<String> searchSnapshot() {
-    snapshotCalls++;
     final pending = nextSnapshot;
     nextSnapshot = null;
     return pending?.future ?? Future.value(snapshot);
   }
 
   @override
-  Stream<SearchStreamUpdate> searchStreamWithCounts(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) {
-    final call = _StreamCall(request);
-    streams.add(call);
-    return call.controller.stream;
+  Stream<SearchResultList> search(SearchEngineRequest request) {
+    final call = _SearchCall(request);
+    searches.add(call);
+    return listsFromUpdates(
+      call.controller.stream,
+      snapshot: snapshot,
+      onRows: (_, _) {
+        if (call.ended) throw SearchEndedError('the search ended');
+      },
+    );
   }
 
-  Future<List<SearchResult>> _page(SearchEngineRequest request) {
-    final call = _PageCall(request);
-    pages.add(call);
-    if (immediatePage case final results?) call.result.complete(results);
-    return call.result.future;
-  }
-
-  @override
-  Future<List<SearchResult>> searchExact(SearchEngineRequest request) =>
-      _page(request);
-  @override
-  Future<List<SearchResult>> searchAdvanced(SearchEngineRequest request) =>
-      _page(request);
-  @override
-  Future<List<SearchResult>> searchFuzzy(SearchEngineRequest request) =>
-      _page(request);
   @override
   Future<void> cancelLexicalSearch(int requestId) async =>
       cancelled.add(requestId);
-
-  Future<void> finishPending() async {
-    for (final page in pages) {
-      if (!page.result.isCompleted) page.result.complete([]);
-    }
-    for (final stream in streams) {
-      await stream.controller.close();
-    }
-  }
 }
 
 class _SnapshotFileSystem extends Fake implements FileSystemData {

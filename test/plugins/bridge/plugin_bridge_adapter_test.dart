@@ -1,5 +1,7 @@
 import 'dart:async';
+
 import 'package:otzaria/search/models/search_engine_types.dart';
+
 import 'dart:convert';
 import 'dart:io';
 // קידומת ל-Link של dart:io כי models/links.dart מגדיר Link משלו שמסתיר אותו.
@@ -70,8 +72,6 @@ import 'package:otzaria/plugins/services/plugin_report_service.dart';
 import 'package:otzaria/plugins/utils/reader_location_resolver.dart';
 import 'package:otzaria/search/models/search_configuration.dart';
 import 'package:otzaria/search/search_defaults.dart';
-import 'package:otzaria/search/search_engine_gateway.dart'
-    show SearchCountProgress;
 import 'package:otzaria/search/search_repository.dart';
 import 'package:otzaria/search/utils/facet_helper.dart';
 import 'package:otzaria/settings/engine/settings_repository.dart';
@@ -96,10 +96,12 @@ import 'package:otzaria/tabs/models/tool_tab.dart';
 import 'package:url_launcher_platform_interface/link.dart';
 // ignore: depend_on_referenced_packages
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 
 import '../../support/search_engine_test_init.dart';
 import '../../test_helpers/dst_days.dart';
 import '../../test_helpers/memory_cache_provider.dart';
+import '../../support/result_lists.dart';
 
 class _MockHistoryBloc extends Mock implements HistoryBloc {}
 
@@ -173,32 +175,29 @@ class _RecordingUrlLauncher extends UrlLauncherPlatform {
 
 class _MockSearchRepository extends Mock implements SearchRepository {}
 
-/// לוכד את פרמטרי `searchTextsStreamWithCounts` ומחזיר stream קבוע —
-/// כדי לבדוק את התרגום של `search.query` בלי מנוע חיפוש אמיתי.
+/// לוכד את בקשת `searchLists` ומחזיר את רשימות [updates] — כדי לבדוק את
+/// התרגום של `search.query` בלי מנוע חיפוש אמיתי.
 class _StubSearchRepository extends SearchRepository {
   Map<String, dynamic>? captured;
-  List<SearchStreamUpdate> updates = const [];
-  SearchPageResult pageResult = const SearchPageResult(
-    totalCount: 0,
-    results: [],
-    truncated: false,
-  );
-  int pageCalls = 0;
-  int streamWithCountsCalls = 0;
-  Stream<SearchStreamUpdate>? streamOverride;
+  List<ScriptedUpdate> updates = const [];
+  int searchCalls = 0;
+  Stream<ScriptedUpdate>? streamOverride;
   List<SearchResult> fullTextResults = const [];
   final cancelledSearchIds = <int>[];
+
+  /// קריאות השורות מהרשימות (מ-, כמה).
+  final rowReads = <(int, int)>[];
 
   @override
   Future<List<SearchResult>> searchTexts(SearchEngineRequest request) async =>
       fullTextResults;
 
-  void _capture(SearchEngineRequest request) {
+  @override
+  Stream<SearchResultList> searchLists(SearchEngineRequest request) {
+    searchCalls++;
     captured = {
       'query': request.query,
       'facets': request.facets,
-      'limit': request.limit,
-      'offset': request.offset,
       'cancelRequestId': request.cancelRequestId,
       'order': request.order,
       'searchMode': request.searchMode,
@@ -208,25 +207,10 @@ class _StubSearchRepository extends SearchRepository {
       'wordMatchMode': request.wordMatchMode,
       'searchOptions': request.searchOptions,
     };
-  }
-
-  @override
-  Future<SearchPageResult> searchTextsAndCount(
-    SearchEngineRequest request,
-  ) async {
-    pageCalls++;
-    _capture(request);
-    return pageResult;
-  }
-
-  @override
-  Stream<SearchStreamUpdate> searchTextsStreamWithCounts(
-    SearchEngineRequest request, {
-    int chunkSize = 50,
-  }) {
-    streamWithCountsCalls++;
-    _capture(request);
-    return streamOverride ?? Stream.fromIterable(updates);
+    return listsFromUpdates(
+      streamOverride ?? Stream.fromIterable(updates),
+      onRows: (from, count) => rowReads.add((from, count)),
+    );
   }
 
   @override
@@ -6274,29 +6258,25 @@ Future<void> main() async {
       () async {
         final stub = _StubSearchRepository()
           ..updates = [
-            const SearchStreamUpdate(
+            ScriptedUpdate(
               totalCount: 812,
-              bookCounts: {'id:10': 812},
-              results: [],
-              truncated: false,
-            ),
-            SearchStreamUpdate(
+              bookCounts: const {'id:10': 812},
               results: [
-                SearchResult(
-                  title: 'בראשית',
-                  reference: 'בראשית, פרק א',
-                  text: 'בראשית ברא',
-                  id: BigInt.one,
-                  segment: BigInt.from(12),
-                  isPdf: false,
-                  filePath: 'id:10',
-                  mergedCount: 1,
-                  merged: const <MergedSibling>[],
-                  textStatus: TextStatus.ok,
-                  continuesToNextLine: false,
-                ),
+                for (var i = 0; i < 20; i++)
+                  SearchResult(
+                    title: 'בראשית',
+                    reference: 'בראשית, פרק א',
+                    text: 'בראשית ברא',
+                    id: BigInt.from(i),
+                    segment: BigInt.from(i),
+                    isPdf: false,
+                    filePath: 'id:10',
+                    mergedCount: 1,
+                    merged: const <MergedSibling>[],
+                    textStatus: TextStatus.ok,
+                    continuesToNextLine: false,
+                  ),
               ],
-              truncated: false,
             ),
           ];
         final adapter = buildAdapter(
@@ -6327,25 +6307,26 @@ Future<void> main() async {
           },
         ) as Map<String, dynamic>;
 
-        expect(stub.captured!['limit'], 10);
-        expect(stub.captured!['offset'], 5);
         expect(stub.captured!['order'], ResultsOrder.catalogue);
         expect(stub.captured!['searchMode'], SearchMode.advanced);
         expect(stub.captured!['distance'], 3);
         expect(stub.captured!['scope'], SearchScope.sameParagraph);
         expect(stub.captured!['grouping'], ResultGrouping.sameSection);
         expect(stub.captured!['wordMatchMode'], WordMatchMode.mostWords);
-        expect(stub.streamWithCountsCalls, 1);
-        expect(stub.pageCalls, 0);
+        expect(stub.searchCalls, 1);
+        expect(stub.rowReads, [(5, 10)], reason: 'קבוצות — בסוף החיפוש בלבד');
 
         expect(completion['completed'], isTrue);
-        expect(chunks, hasLength(2));
+        expect(chunks, hasLength(1));
         expect(chunks.first['total'], 812);
         expect(chunks.first['truncated'], isFalse);
-        final hit = (chunks.last['results'] as List).single as Map;
+        expect(chunks.first['limit'], 10);
+        expect(chunks.first['offset'], 5);
+        expect(chunks.first['results'], hasLength(10));
+        final hit = (chunks.first['results'] as List).first as Map;
         expect(hit['id'], 10);
         expect(hit['type'], 'text');
-        expect(hit['index'], 12);
+        expect(hit['index'], 5);
         expect(hit['textStatus'], 'ok');
         expect(hit['reference'], 'בראשית, פרק א');
         expect((chunks.first['bookCounts'] as List).single, {
@@ -6365,7 +6346,7 @@ Future<void> main() async {
       'search.query בלי היקף מחפש בכל הספרייה',
       () async {
         final stub = _StubSearchRepository()
-          ..updates = [const SearchStreamUpdate(results: [], truncated: false)];
+          ..updates = [const ScriptedUpdate()];
         final adapter = buildAdapter(
           books: [TextBook(id: 10, title: 'בראשית')],
           searchRepository: stub,
@@ -6382,10 +6363,66 @@ Future<void> main() async {
         );
 
         expect(stub.captured!['facets'], ['/']);
-        expect(stub.pageCalls, 0);
-        expect(stub.streamWithCountsCalls, 1);
+        expect(stub.searchCalls, 1);
         expect(chunks.single['facets'], ['/']);
-        expect(chunks.single['total'], isNull);
+        expect(chunks.single['total'], 0);
+      },
+      skip: engineReady ? false : searchEngineSkipReason,
+    );
+
+    test(
+      'search.query קורא רק את העמוד המבוקש, בקבוצות, והספירות אחריו',
+      () async {
+        final stub = _StubSearchRepository()
+          ..updates = [
+            ScriptedUpdate(
+              results: [
+                for (var i = 0; i < 300; i++)
+                  SearchResult(
+                    title: 'בראשית',
+                    reference: 'שורה $i',
+                    text: 'בראשית ברא',
+                    id: BigInt.from(i),
+                    segment: BigInt.from(i),
+                    isPdf: false,
+                    filePath: 'id:10',
+                    mergedCount: 1,
+                    merged: const <MergedSibling>[],
+                    textStatus: TextStatus.ok,
+                    continuesToNextLine: false,
+                  ),
+              ],
+            ),
+          ];
+        final adapter = buildAdapter(
+          books: [TextBook(id: 10, title: 'בראשית')],
+          searchRepository: stub,
+        );
+        final chunks = <Map<String, dynamic>>[];
+        await adapter.execute(
+          'search',
+          'query',
+          {
+            'query': 'בראשית',
+            'limit': 90,
+            'offset': 100,
+            '__streamId': 'test_search_page',
+          },
+          eventSink: (topic, payload) async {
+            chunks.add(payload['chunk'] as Map<String, dynamic>);
+          },
+        );
+
+        expect(stub.searchCalls, 1);
+        expect(stub.rowReads, [(100, 50), (150, 40)]);
+        expect(chunks.map((chunk) => (chunk['results'] as List).length), [
+          50,
+          40,
+          0,
+        ]);
+        expect(chunks.map((chunk) => chunk['total']), [null, null, 300]);
+        final first = (chunks.first['results'] as List).first as Map;
+        expect(first['reference'], 'שורה 100');
       },
       skip: engineReady ? false : searchEngineSkipReason,
     );
@@ -6394,7 +6431,7 @@ Future<void> main() async {
       'search.query עם regex: true מעביר את /…/ למנוע בלי ניקוי (issue #5516)',
       () async {
         final stub = _StubSearchRepository()
-          ..updates = [const SearchStreamUpdate(results: [], truncated: false)];
+          ..updates = [const ScriptedUpdate()];
         final adapter = buildAdapter(
           books: [TextBook(id: 10, title: 'בראשית')],
           searchRepository: stub,
@@ -6415,7 +6452,7 @@ Future<void> main() async {
 
         await run({'query': '/מש.ה/', '__streamId': 'test_search_plain'});
         expect(stub.captured!['query'], isNot('/מש.ה/'));
-        expect(stub.streamWithCountsCalls, 2);
+        expect(stub.searchCalls, 2);
       },
       skip: engineReady ? false : searchEngineSkipReason,
     );
@@ -6425,11 +6462,8 @@ Future<void> main() async {
       () async {
         final stub = _StubSearchRepository()
           ..updates = [
-            SearchSnapshotUpdate(
-              'snapshot',
-              const SearchCountProgress(foundSoFar: 1, truncated: false),
-            ),
-            SearchStreamUpdate(
+            const ScriptedUpdate(totalCount: 1),
+            ScriptedUpdate(
               results: [
                 SearchResult(
                   title: 'בראשית',
@@ -6447,7 +6481,7 @@ Future<void> main() async {
               ],
               truncated: false,
             ),
-            const SearchStreamUpdate(
+            const ScriptedUpdate(
               totalCount: 3,
               results: [],
               truncated: false,
@@ -6482,7 +6516,7 @@ Future<void> main() async {
       'search.query עם regex מעביר ביטול למנוע',
       () async {
         final listening = Completer<void>();
-        final controller = StreamController<SearchStreamUpdate>(
+        final controller = StreamController<ScriptedUpdate>(
           onListen: listening.complete,
         );
         addTearDown(controller.close);
@@ -6556,7 +6590,7 @@ Future<void> main() async {
         () async {
           final stub = _StubSearchRepository()
             ..updates = [
-              const SearchStreamUpdate(results: [], truncated: false),
+              const ScriptedUpdate(),
             ];
           final adapter = buildAdapter(
             books: [TextBook(id: 10, title: 'בראשית', topics: 'תנך, תורה')],
@@ -6621,7 +6655,7 @@ Future<void> main() async {
     test(
       'עצירת האיטרטור מבטלת את stream החיפוש הפעיל',
       () async {
-        final controller = StreamController<SearchStreamUpdate>();
+        final controller = StreamController<ScriptedUpdate>();
         final stub = _StubSearchRepository()
           ..streamOverride = controller.stream;
         final adapter = buildAdapter(
@@ -6632,7 +6666,7 @@ Future<void> main() async {
           'query': 'בראשית',
           '__streamId': 'cancel_search_1',
         }, eventSink: (topic, payload) async {});
-        while (stub.streamWithCountsCalls == 0) {
+        while (stub.searchCalls == 0) {
           await Future<void>.delayed(Duration.zero);
         }
 
@@ -9289,7 +9323,7 @@ Future<void> main() async {
       );
       final stub = _StubSearchRepository()
         ..updates = [
-          SearchStreamUpdate(results: [hit()], truncated: false),
+          ScriptedUpdate(results: [hit()], truncated: false),
         ];
       final adapter = build(searchRepository: stub);
       Future<String> snippet({bool raw = false, String id = 's1'}) async {
@@ -9301,7 +9335,7 @@ Future<void> main() async {
           eventSink: (topic, payload) async =>
               chunks.add(payload['chunk'] as Map<String, dynamic>),
         );
-        return ((chunks.last['results'] as List).single as Map)['text']
+        return ((chunks.first['results'] as List).single as Map)['text']
             as String;
       }
 

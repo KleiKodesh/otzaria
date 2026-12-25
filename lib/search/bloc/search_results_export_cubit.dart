@@ -6,6 +6,8 @@ import 'package:otzaria/search/search_engine_gateway.dart';
 import 'package:otzaria/search/search_repository.dart';
 import 'package:otzaria/search/utils/result_text_status.dart';
 import 'package:otzaria/search/models/search_engine_types.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
+import 'package:otzaria_search/seforim_db.dart' show SearchEndedError;
 
 enum SearchResultsExportWarning {
   truncated,
@@ -58,12 +60,13 @@ class PreparedSearchResultExport {
   final void Function()? onAccepted;
 }
 
-/// מייצא מופעים מכל העמודים, בלי לשנות את הרשימה או לבטל את החיפוש שבמסך.
+/// מייצא את כל המופעים מרשימת החיפוש השמורה, בלי לשנות את הרשימה או לבטל את החיפוש שבמסך.
 class SearchResultsExportCubit extends Cubit<SearchResultsExportState> {
   SearchResultsExportCubit({
     required String query,
     required int total,
     required SearchEngineRequest request,
+    String? snapshot,
     required SearchRepository repository,
     required Future<String?> Function(SearchResult) formatResult,
     bool truncated = false,
@@ -74,6 +77,7 @@ class SearchResultsExportCubit extends Cubit<SearchResultsExportState> {
          query: query,
          total: total,
          request: request,
+         snapshot: snapshot,
          repository: repository,
          prepareResult: (result) async {
            final text = await formatResult(result);
@@ -89,6 +93,7 @@ class SearchResultsExportCubit extends Cubit<SearchResultsExportState> {
     required this.query,
     required this.total,
     required SearchEngineRequest request,
+    this._snapshot,
     required this._repository,
     required this._prepareResult,
     bool truncated = false,
@@ -121,6 +126,9 @@ class SearchResultsExportCubit extends Cubit<SearchResultsExportState> {
   final int reservedCharacters;
   final SearchRepository _repository;
   final SearchEngineRequest _request;
+
+  /// תמונת האינדקס של התוצאות שעל המסך.
+  final String? _snapshot;
   final Future<PreparedSearchResultExport?> Function(SearchResult)
   _prepareResult;
   final _text = StringBuffer();
@@ -139,6 +147,19 @@ class SearchResultsExportCubit extends Cubit<SearchResultsExportState> {
       return;
     }
     try {
+      // אותו חיפוש בלי איחוד: הספרייה שומרת אותו, והוא אינו רץ שוב.
+      SearchResultList? list;
+      await for (final found in _repository.searchLists(_request)) {
+        list = found;
+      }
+      if (_cancelled || isClosed) return;
+      if (list == null || !list.complete) {
+        _finish(SearchResultsExportWarning.missingResults);
+        return;
+      }
+      if (_snapshot != null && list.snapshot != _snapshot) {
+        throw const SearchSnapshotChanged();
+      }
       while (!_cancelled && !isClosed && offset < total) {
         if (offset >= maxResults) {
           _finish(SearchResultsExportWarning.sizeLimit);
@@ -148,9 +169,7 @@ class SearchResultsExportCubit extends Cubit<SearchResultsExportState> {
         final requested = remaining < pageSize ? remaining : pageSize;
         final available = maxResults - offset;
         final limit = available < requested ? available : requested;
-        final results = await _repository.searchTexts(
-          _request.copyWith(limit: limit, offset: offset),
-        );
+        final results = await list.rows(offset, limit);
         if (_cancelled || isClosed) return;
         if (results.isEmpty) {
           _finish(SearchResultsExportWarning.missingResults);
@@ -187,16 +206,15 @@ class SearchResultsExportCubit extends Cubit<SearchResultsExportState> {
           preparedPage.add(prepared);
         }
         // ההכנה קוראת מדיניות מהמקור, שעשוי להתחלף אחרי שליפת העמוד.
-        if (_request.expectedSnapshot case final expected?) {
-          await _repository.verifySearchSnapshot(expected, request: _request);
-          if (_cancelled || isClosed) return;
-        }
+        final current = await _repository.isCurrent(list);
+        if (_cancelled || isClosed) return;
+        if (!current) throw const SearchSnapshotChanged();
         _commitPage(preparedPage, warnings);
         if (sizeLimitReached) {
           _finish(SearchResultsExportWarning.sizeLimit);
           return;
         }
-        // ה-offset סופר תוצאות שהמנוע החזיר, גם כשנפסלה כפילות בפלט.
+        // ה-offset סופר שורות שנקראו, גם כשנפסלה כפילות בפלט.
         offset += results.length;
         if (results.length < limit && offset < total) {
           _finish(SearchResultsExportWarning.missingResults);
@@ -204,12 +222,12 @@ class SearchResultsExportCubit extends Cubit<SearchResultsExportState> {
         }
       }
       if (!_cancelled && !isClosed) _finish();
-    } on SearchSnapshotChanged {
-      if (!_cancelled && !isClosed) {
-        _finish(SearchResultsExportWarning.indexChanged);
-      }
     } catch (error, stack) {
       if (_cancelled || isClosed) return;
+      if (error is SearchSnapshotChanged || error is SearchEndedError) {
+        _finish(SearchResultsExportWarning.indexChanged);
+        return;
+      }
       debugPrint('Search results export failed: $error\n$stack');
       _finish(SearchResultsExportWarning.failed);
     }

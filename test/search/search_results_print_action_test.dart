@@ -21,8 +21,6 @@ import 'package:otzaria/models/books.dart';
 import 'package:otzaria/printing/view/printing_screen.dart';
 import 'package:otzaria/search/bloc/search_bloc.dart';
 import 'package:otzaria/search/bloc/search_event.dart';
-import 'package:otzaria/search/models/search_configuration.dart';
-import 'package:otzaria/search/search_repository.dart';
 import 'package:otzaria/search/utils/search_results_print_builder.dart';
 import 'package:otzaria/search/view/search_results_export.dart';
 import 'package:otzaria/settings/engine/app_settings_store.dart';
@@ -44,6 +42,8 @@ import '../helpers/printing_raster_idle.dart';
 import '../test_helpers/capture_file_saves.dart';
 import '../test_helpers/memory_cache_provider.dart';
 import 'search_results_export_test_support.dart';
+
+import '../support/result_lists.dart';
 
 void main() {
   final originalPdfiumPath = Pdfrx.pdfiumModulePath;
@@ -108,6 +108,7 @@ void main() {
           .skip(request.offset)
           .take(request.limit)
           .toList(growable: false),
+      shown: true,
     );
     final search = (await tester.runAsync(() async {
       if (books != null) {
@@ -121,18 +122,13 @@ void main() {
       }
       final search = SearchBloc(
         repository: repository,
-        initialConfiguration: const SearchConfiguration(numResults: 1),
       );
       search.add(UpdateSearchQuery('תוכן'));
       await _until(() => repository.streams.isNotEmpty);
       repository.streams.single.add(
-        SearchSnapshotUpdate(
-          'print-action-snapshot',
-          SearchStreamUpdate(
-            totalCount: results.length,
-            results: [results.first],
-            truncated: false,
-          ),
+        ScriptedUpdate(
+          totalCount: results.length,
+          results: [results.first],
         ),
       );
       await repository.streams.single.close();
@@ -234,8 +230,7 @@ void main() {
         () => find.text('פתח מסך הדפסה').evaluate().isNotEmpty,
       );
       expect(find.text('נאספו 3 מתוך 3 תוצאות'), findsOneWidget);
-      expect(repository.pages.single.expectedSnapshot, 'print-action-snapshot');
-      expect(repository.pages.single.grouping, isNull);
+      expect(repository.exports.single.grouping, isNull);
       expect(find.text('שמור TXT'), findsNothing);
       expect(find.text('העתק תוצאות'), findsNothing);
       expect(tester.takeException(), isNull);

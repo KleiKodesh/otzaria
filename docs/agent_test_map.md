@@ -108,7 +108,9 @@
 | אותן העדפות בלי אתחול `Settings` | `test/search/search_results_preferences_uninitialized_test.dart` |
 | עץ ניווט תוצאות (רשימת סינון, גלוּת הבחירה, פתיחת ענפים) | `test/search/search_navigation_tree_test.dart` |
 | חלונית סינון התוצאות מקצה לקצה (שדה "איתור ספר") | `test/search/search_facet_filtering_book_filter_test.dart` |
-| צמצום מקומי בלחיצה בעץ התוצאות (זיהוי הספר לפי המפתח היציב) | `test/search/search_client_side_facet_narrow_test.dart` |
+| לחיצה בעץ סינון התוצאות: חיפוש אחד בבחירה, ספירות העץ נשארות | `test/search/search_facet_click_test.dart` |
+| רשימת התוצאות במסך: חלון השורות, גלילה בלי חיפוש, הרצה חוזרת אוטומטית | `test/search/search_result_rows_test.dart` |
+| רשימת התוצאות מול הספרייה עצמה: ספירות, איחוד בלי חיפוש, ספר אישי שעודכן | `test/search/seforim/seforim_result_list_test.dart` |
 | זיהוי ספר של תוצאת חיפוש לפי מפתח האינדקס היציב | `test/search/search_result_book_resolution_test.dart` |
 | ניתוב חיפוש-בספר: פשוט מול מנוע | `test/search/utils/in_book_search_routing_test.dart` |
 | מדיניות ההתאמה (טווח קרבה + התאמת מילים) | `test/search/search_match_policy_test.dart` |

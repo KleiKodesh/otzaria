@@ -23,11 +23,8 @@ Future<void> main() async {
     await Settings.init(cacheProvider: MemorySettingsCache());
   });
 
-  SearchBloc buildBloc(
-    SearchConfiguration configuration, {
-    RecordingSearchEngine? recording,
-  }) {
-    engine = recording ?? RecordingSearchEngine();
+  SearchBloc buildBloc(SearchConfiguration configuration) {
+    engine = RecordingSearchEngine();
     return SearchBloc(
       initialConfiguration: configuration,
       repository: SearchRepository(engineProvider: () async => engine),
@@ -109,36 +106,5 @@ Future<void> main() async {
       await settle(bloc);
       expect(engine.lastRequest!.anyOrder, isTrue);
     });
-
-    test('טעינת תוצאות נוספות נושאת את anyOrder', () async {
-      final bloc = buildBloc(
-        const SearchConfiguration(anyOrder: true, numResults: 1),
-        recording: _CountingEngine(),
-      );
-      addTearDown(bloc.close);
-      bloc.add(UpdateSearchQuery('ברא אלהים'));
-      await settle(bloc);
-      engine.lastRequest = null;
-      bloc.add(LoadMoreResults());
-      await settle(bloc);
-      expect(engine.lastRequest!.anyOrder, isTrue);
-    });
   }, skip: !engineReady);
-}
-
-/// מונה תוצאות גבוה מהרשימה, כדי ש"טען עוד" יפנה למנוע.
-class _CountingEngine extends RecordingSearchEngine {
-  @override
-  Stream<SearchStreamUpdate> searchStreamWithCounts(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) async* {
-    lastRequest = request;
-    yield const SearchStreamUpdate(
-      totalCount: 5,
-      bookCounts: {},
-      results: [],
-      truncated: false,
-    );
-  }
 }

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:otzaria/search/models/search_engine_types.dart';
 
 import 'package:otzaria/settings/engine/app_settings_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,9 +10,12 @@ import 'package:otzaria/search/bloc/search_bloc.dart';
 import 'package:otzaria/search/bloc/search_event.dart';
 import 'package:otzaria/search/search_query_builder.dart';
 import 'package:otzaria/search/search_repository.dart';
+import 'package:otzaria/search/models/search_configuration.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 
 import '../support/search_engine_test_init.dart';
 import '../test_helpers/memory_cache_provider.dart';
+import '../support/result_lists.dart';
 
 /// חיפוש חדש, איפוס וסגירת הטאב מבטלים במנוע את החיפוש הקודם, ושאילתת
 /// `/…/` מגיעה למנוע כפי שהוקלדה.
@@ -57,6 +59,31 @@ Future<void> main() async {
       final second = repository.requests.last.cancelRequestId;
       expect(second, isNot(first));
       expect(repository.cancelled, [first]);
+    });
+
+    // Catches: the running search cancelled before the regrouped one joined it
+    // in the engine, or never cancelled.
+    test('קיבוץ אחר מבטל את הקודם רק כשהגיעה הרשימה הראשונה שלו', () async {
+      bloc.add(UpdateSearchQuery('שלום'));
+      await waitForRequests(1);
+      bloc.add(UpdateResultGrouping(ResultGroupingMode.sameSection));
+      await waitForRequests(2);
+      bloc.add(UpdateResultGrouping(ResultGroupingMode.identicalText));
+      await waitForRequests(3);
+      await pumpEventQueue(times: 50);
+      expect(repository.cancelled, isEmpty);
+      expect(repository.streams.first.hasListener, isTrue);
+
+      repository.streams.last.add(
+        const ScriptedUpdate(totalCount: 7, results: [], truncated: false),
+      );
+      await pumpEventQueue(times: 50);
+      expect(repository.cancelled, [
+        for (final request in repository.requests.take(2))
+          request.cancelRequestId,
+      ]);
+      expect(repository.streams.first.hasListener, isFalse);
+      expect(repository.streams.last.hasListener, isTrue);
     });
 
     test('ניקוי השאילתה וסגירה מבטלים את החיפוש הרץ', () async {
@@ -105,7 +132,7 @@ Future<void> main() async {
       await waitForRequests(1);
       final tracked = searches.active.single;
       repository.streams.single.add(
-        const SearchStreamUpdate(totalCount: 7, results: [], truncated: false),
+        const ScriptedUpdate(totalCount: 7, results: [], truncated: false),
       );
       await pumpEventQueue();
       expect(tracked.phase, LexicalSearchPhase.waitingFirstPage);
@@ -228,18 +255,15 @@ class _CountingIndex extends Fake implements TantivyDataProvider {
 
 class _RecordingRepository extends SearchRepository {
   final requests = <SearchEngineRequest>[];
-  final streams = <StreamController<SearchStreamUpdate>>[];
+  final streams = <StreamController<ScriptedUpdate>>[];
   final cancelled = <int>[];
 
   @override
-  Stream<SearchStreamUpdate> searchTextsStreamWithCounts(
-    SearchEngineRequest request, {
-    int chunkSize = 50,
-  }) {
+  Stream<SearchResultList> searchLists(SearchEngineRequest request) {
     requests.add(request);
-    final controller = StreamController<SearchStreamUpdate>();
+    final controller = StreamController<ScriptedUpdate>();
     streams.add(controller);
-    return controller.stream;
+    return listsFromUpdates(controller.stream);
   }
 
   @override

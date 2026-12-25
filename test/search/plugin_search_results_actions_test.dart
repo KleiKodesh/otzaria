@@ -608,7 +608,6 @@ Future<void> main() async {
           negativeQuery: 'גוי נכרי',
           configuration: finished.configuration.copyWith(
             sortBy: ResultsOrder.relevance,
-            numResults: 250,
             proximityScope: SearchScope.sameSection,
             wordMatchMode: WordMatchMode.atLeast,
             wordMatchCount: 2,
@@ -636,7 +635,7 @@ Future<void> main() async {
       expect(request['facets'], ['/הלכה']);
       expect(request['negativeQuery'], 'גוי נכרי');
       expect(request['order'], 'relevance');
-      expect(request['limit'], 250);
+      expect(request, isNot(contains('limit')));
       expect(request['proximityScope'], 'sameSection');
       expect(request['wordMatchMode'], 'atLeast');
       expect(request['wordMatchCount'], 2);

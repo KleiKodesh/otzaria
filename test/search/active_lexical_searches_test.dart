@@ -53,14 +53,14 @@ void main() {
       final first = searches.start(query);
       final second = searches.start(query);
       async.elapse(const Duration(seconds: 3));
-      first.onEvent(phase: LexicalSearchPhase.counting, total: 12);
+      first.onEvent(phase: LexicalSearchPhase.streamingResults, total: 12);
       async.elapse(const Duration(seconds: 2));
       first.onEvent(received: 5);
 
       final collected = searches.collect();
       expect(collected['activeCount'], 2);
       final described = (collected['lexical'] as List).first as Map;
-      expect(described['phase'], 'counting');
+      expect(described['phase'], 'streamingResults');
       expect(described['elapsedMs'], 5000);
       expect(described['sinceLastEventMs'], 0);
       expect(described['received'], 5);

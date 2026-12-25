@@ -3,22 +3,47 @@ import 'package:otzaria/search/models/search_engine_types.dart';
 import 'package:otzaria/search/in_book_search_settings.dart';
 import 'package:otzaria/search/models/search_configuration.dart';
 import 'package:otzaria/search/search_repository.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 
 import '../support/recording_search_engine.dart';
 import '../support/search_engine_test_init.dart';
+import '../support/result_lists.dart';
 
+/// מוצא תמיד תוצאה אחת, ורושם את המסלול (חכם או רגיל) שממנו נקרא.
 class _SmartEngine extends RecordingSearchEngine {
   final smartRequests = <SearchEngineRequest>[];
+  final regularRequests = <SearchEngineRequest>[];
+  int searches = 0;
   Object? failure;
 
   @override
-  Future<List<SearchResult>> searchSmartLexical(
-    SearchEngineRequest request,
-  ) async {
-    smartRequests.add(request);
-    if (failure case final error?) throw error;
-    return const [];
+  Stream<SearchResultList> search(SearchEngineRequest request) {
+    searches++;
+    if (failure case final error?) return Stream.error(error);
+    return Stream.value(FakeResultList([_hit]));
   }
+
+  @override
+  void primeSmartHighlightPattern(SearchEngineRequest request) =>
+      smartRequests.add(request);
+
+  @override
+  void primeHighlightPattern(SearchEngineRequest request) =>
+      regularRequests.add(request);
+
+  static final _hit = SearchResult(
+    title: 'ספר',
+    reference: 'סימן',
+    text: 'טוב',
+    id: BigInt.one,
+    segment: BigInt.one,
+    isPdf: false,
+    filePath: 'id:1',
+    mergedCount: 1,
+    merged: const [],
+    textStatus: TextStatus.ok,
+    continuesToNextLine: false,
+  );
 }
 
 Future<void> main() async {
@@ -46,11 +71,10 @@ Future<void> main() async {
         expect(request.facets, ['/book']);
         expect(request.order, ResultsOrder.catalogue);
         expect(request.limit, 5000);
-        expect(request.offset, 0);
         expect(request.distance, 2);
       }
       expect(engine.smartRequests, hasLength(3));
-      expect(engine.lastRequest, isNull);
+      expect(engine.regularRequests, isEmpty);
     });
 
     test('מגבלה ריקה אינה מפעילה שליפה', () async {
@@ -68,25 +92,7 @@ Future<void> main() async {
           isEmpty,
         );
       }
-      expect(engine.smartRequests, isEmpty);
-    });
-
-    test('offset שאחרי 5000 אינו מוחלף בחלון דירוג', () async {
-      final engine = _SmartEngine();
-      final repository = SearchRepository(engineProvider: () async => engine);
-      await repository.searchSmartLexical(
-        const SearchEngineRequest(
-          query: '"יקוק טוב" ידוד',
-          facets: ['/book'],
-          limit: 17,
-          offset: 7000,
-          order: ResultsOrder.catalogue,
-          searchMode: SearchMode.fuzzy,
-        ),
-      );
-      expect(engine.smartRequests.single.offset, 7000);
-      expect(engine.smartRequests.single.limit, 17);
-      expect(engine.smartRequests.single.order, ResultsOrder.catalogue);
+      expect(engine.searches, 0);
     });
 
     test('שגיאת המנוע אינה מפעילה שליפה רגילה חלופית', () async {
@@ -103,8 +109,7 @@ Future<void> main() async {
         ),
         throwsA(same(error)),
       );
-      expect(engine.smartRequests, hasLength(1));
-      expect(engine.lastRequest, isNull);
+      expect(engine.searches, 1);
     });
 
     test('חיפוש fuzzy רגיל ממשיך במסלול הקיים', () async {
@@ -117,8 +122,8 @@ Future<void> main() async {
         settings: const InBookSearchSettings(searchMode: SearchMode.fuzzy),
       );
       expect(engine.smartRequests, isEmpty);
-      expect(engine.lastRequest!.query, '"יקוק טוב"');
-      expect(engine.lastRequest!.order, ResultsOrder.catalogue);
+      expect(engine.regularRequests.single.query, '"יקוק טוב"');
+      expect(engine.regularRequests.single.order, ResultsOrder.catalogue);
     });
   }, skip: ready ? false : searchEngineSkipReason);
 }

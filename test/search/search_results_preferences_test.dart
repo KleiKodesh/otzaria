@@ -146,7 +146,6 @@ Future<void> main() async {
         proximityScope: SearchScope.sameParagraph,
         currentFacets: ['/תנך'],
         searchScopeFacets: ['/תנך'],
-        numResults: 250,
         wordMatchCount: 4,
       );
 
@@ -158,7 +157,6 @@ Future<void> main() async {
       expect(config.proximityScope, SearchScope.sameParagraph);
       expect(config.currentFacets, ['/תנך']);
       expect(config.searchScopeFacets, ['/תנך']);
-      expect(config.numResults, 250);
       expect(config.wordMatchCount, 4);
     });
 

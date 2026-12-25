@@ -7,9 +7,7 @@ import 'package:otzaria/search/search_query_builder.dart';
 /// השלב של חיפוש מילולי פעיל, לפי האירוע האחרון שהגיע מהמנוע.
 enum LexicalSearchPhase {
   waitingFirstPage,
-  counting,
   streamingResults,
-  loadingMore,
 }
 
 typedef SearchStallWriter = void Function({

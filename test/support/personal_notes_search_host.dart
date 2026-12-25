@@ -39,8 +39,7 @@ import 'package:otzaria/tabs/bloc/tabs_event.dart';
 import 'package:otzaria/tabs/bloc/tabs_state.dart';
 import 'package:otzaria/tabs/models/searching_tab.dart';
 import 'package:otzaria/theme/theme_exports.dart';
-import 'package:otzaria/search/models/search_engine_types.dart'
-    show SearchStreamUpdate;
+import 'package:otzaria/search/models/search_result_list.dart';
 import 'package:path/path.dart' as p;
 
 import '../test_helpers/memory_cache_provider.dart';
@@ -92,12 +91,9 @@ class _CountingSearchRepository extends SearchRepository {
   int streamCalls = 0;
 
   @override
-  Stream<SearchStreamUpdate> searchTextsStreamWithCounts(
-    SearchEngineRequest request, {
-    int chunkSize = 50,
-  }) {
+  Stream<SearchResultList> searchLists(SearchEngineRequest request) {
     streamCalls++;
-    return super.searchTextsStreamWithCounts(request, chunkSize: chunkSize);
+    return super.searchLists(request);
   }
 }
 

@@ -108,7 +108,6 @@ class SearchConfiguration {
   final SearchScope proximityScope;
   final SearchMode searchMode;
   final ResultsOrder sortBy;
-  final int numResults;
   final List<String> currentFacets;
 
   /// טווח החיפוש המקורי שנקבע בדיאלוג (לא משתנה ע"י לחיצה בעץ התוצאות)
@@ -152,7 +151,6 @@ class SearchConfiguration {
     this.searchMode = SearchMode.advanced,
     // סדר הדורות מעמיד את המקור לפני המפרשים שמצטטים אותו.
     this.sortBy = ResultsOrder.generation,
-    this.numResults = 100,
     this.currentFacets = const ["/"],
     this.searchScopeFacets = const ["/"],
     this.resultGrouping = ResultGroupingMode.none,
@@ -230,7 +228,6 @@ class SearchConfiguration {
     SearchScope? proximityScope,
     SearchMode? searchMode,
     ResultsOrder? sortBy,
-    int? numResults,
     List<String>? currentFacets,
     List<String>? searchScopeFacets,
     ResultGroupingMode? resultGrouping,
@@ -249,7 +246,6 @@ class SearchConfiguration {
       proximityScope: proximityScope ?? this.proximityScope,
       searchMode: searchMode ?? this.searchMode,
       sortBy: sortBy ?? this.sortBy,
-      numResults: numResults ?? this.numResults,
       currentFacets: currentFacets ?? this.currentFacets,
       searchScopeFacets: searchScopeFacets ?? this.searchScopeFacets,
       resultGrouping: resultGrouping ?? this.resultGrouping,
@@ -273,7 +269,6 @@ class SearchConfiguration {
       'proximityScope': proximityScope.index,
       'searchMode': searchMode.index,
       'sortBy': sortBy.index,
-      'numResults': numResults,
       'currentFacets': currentFacets,
       'searchScopeFacets': searchScopeFacets,
       'resultGrouping': resultGrouping.index,
@@ -315,7 +310,6 @@ class SearchConfiguration {
         map['sortBy'],
         const SearchConfiguration().sortBy,
       ),
-      numResults: map['numResults'] ?? 100,
       currentFacets: List<String>.from(map['currentFacets'] ?? ["/"]),
       searchScopeFacets: List<String>.from(map['searchScopeFacets'] ?? ["/"]),
       resultGrouping: enumFrom(
@@ -361,7 +355,6 @@ class SearchConfiguration {
         other.proximityScope == proximityScope &&
         other.searchMode == searchMode &&
         other.sortBy == sortBy &&
-        other.numResults == numResults &&
         other.currentFacets.toString() == currentFacets.toString() &&
         other.searchScopeFacets.toString() == searchScopeFacets.toString() &&
         other.resultGrouping == resultGrouping &&
@@ -384,7 +377,6 @@ class SearchConfiguration {
       proximityScope,
       searchMode,
       sortBy,
-      numResults,
       currentFacets,
       searchScopeFacets,
       resultGrouping,
@@ -407,7 +399,6 @@ class SearchConfiguration {
         'proximityScope: $proximityScope, '
         'searchMode: $searchMode, '
         'sortBy: $sortBy, '
-        'numResults: $numResults, '
         'facets: $currentFacets, '
         'scope: $searchScopeFacets, '
         'anyOrder: $anyOrder, '

@@ -25,7 +25,6 @@ import 'package:otzaria/navigation/bloc/navigation_state.dart';
 import 'package:otzaria/plugins/services/plugin_search_dialog_registry.dart';
 import 'package:otzaria/search/active_lexical_searches.dart';
 import 'package:otzaria/search/bloc/search_bloc.dart';
-import 'package:otzaria/search/bloc/search_event.dart';
 import 'package:otzaria/search/bloc/search_state.dart';
 import 'package:otzaria/search/models/external_search_status.dart';
 import 'package:otzaria/search/models/search_configuration.dart';
@@ -345,11 +344,6 @@ class _MockSettings extends MockBloc<SettingsEvent, SettingsState>
 class _SearchBloc extends SearchBloc {
   _SearchBloc(SearchState state) {
     emit(state);
-  }
-
-  @override
-  void add(SearchEvent event) {
-    if (event is! LoadMoreResults) super.add(event);
   }
 }
 

@@ -4,11 +4,13 @@ import 'package:otzaria/search/search_engine_gateway.dart';
 import 'package:otzaria/search/search_query_builder.dart';
 import 'package:otzaria/search/search_repository.dart';
 import 'package:otzaria/search/utils/user_regex_query.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 import 'package:otzaria_search/otzaria_search.dart'
     show SearchCancelledException;
 
 import '../support/recording_search_engine.dart';
 import '../support/search_engine_test_init.dart';
+import '../support/result_lists.dart';
 
 /// User regex (`/.../`): detection and the app's matcher on the native
 /// library; routing, counts and cancellation through the app's gateway and
@@ -103,7 +105,7 @@ Future<void> main() async {
       repository = SearchRepository(engineProvider: () async => engine);
     });
 
-    test('a regex query reaches the regex API as typed', () async {
+    test('a regex query reaches the engine as typed', () async {
       const request = SearchEngineRequest(
         query: '/a b/',
         facets: [book],
@@ -111,38 +113,26 @@ Future<void> main() async {
       );
       final results = await repository.searchTexts(request);
       expect(results.map((r) => r.text), ['a b']);
-      expect(engine.regexRequests.single.query, '/a b/');
-      expect(engine.lastRequest, isNull, reason: 'no lexical call');
-      final page = await repository.searchTextsAndCount(request);
-      expect(page.totalCount, 1);
-      expect(page.results, hasLength(1));
+      expect(engine.requests.single, same(request));
+      expect(engine.primed, isEmpty, reason: 'the book highlights it itself');
     });
 
-    test('the combined stream carries the count and per-book count', () async {
-      final updates = await repository
-          .searchTextsStreamWithCounts(
-            const SearchEngineRequest(
-              query: '/a b/',
-              facets: [book],
-              limit: 20,
-            ),
+    test('the complete list carries the count and per-book count', () async {
+      final list = await repository
+          .searchLists(
+            const SearchEngineRequest(query: '/a b/', facets: [book]),
           )
-          .toList();
-      final counts = updates.lastWhere((u) => u.bookCounts != null);
-      expect(counts.totalCount, 1);
-      expect(counts.bookCounts, {'id:1': 1});
-      expect(updates.expand((u) => u.results).map((r) => r.text), ['a b']);
+          .last;
+      expect(list.complete, isTrue);
+      expect(list.hitCount, 1);
+      expect(list.bookCounts, {'id:1': 1});
       expect(
-        updates.whereType<SearchCountProgress>().map((u) => u.totalCount),
-        [1],
+        await const SearchEngineGateway().countByBook(
+          engine,
+          const SearchEngineRequest(query: '/a b/', facets: [book]),
+        ),
+        {'id:1': 1},
       );
-    });
-
-    test('count and per-book count', () async {
-      const gateway = SearchEngineGateway();
-      const request = SearchEngineRequest(query: '/a b/', facets: [book]);
-      expect(await gateway.count(engine, request), 2);
-      expect(await gateway.countByBook(engine, request), {'id:1': 2});
     });
 
     test('a cancelled regex: the count fails and the stream closes', () async {
@@ -155,13 +145,10 @@ Future<void> main() async {
         cancelRequestId: id,
       );
       await expectLater(
-        const SearchEngineGateway().count(engine, request),
+        const SearchEngineGateway().countByBook(engine, request),
         throwsA(predicate(isSearchCancelledError)),
       );
-      expect(
-        await repository.searchTextsStreamWithCounts(request).toList(),
-        isEmpty,
-      );
+      expect(await repository.searchLists(request).toList(), isEmpty);
       // another id is not affected
       expect(
         await repository.searchTexts(
@@ -173,55 +160,31 @@ Future<void> main() async {
   }, skip: ready ? false : searchEngineSkipReason);
 }
 
-/// A regex engine fake: one hit, a progress event, then the totals; a
-/// cancelled id ends the stream with a cancelled update and fails counts as
-/// the seforim engine does.
+/// A regex engine fake: one hit; a cancelled id ends the search with no list
+/// and fails counts, as the seforim engine does.
 class _RegexEngine extends RecordingSearchEngine {
   final cancelled = <int>{};
-  final regexRequests = <SearchEngineRequest>[];
+  final requests = <SearchEngineRequest>[];
+  final primed = <SearchEngineRequest>[];
 
-  bool _isCancelled(SearchEngineRequest r) =>
-      r.cancelRequestId != null && cancelled.contains(r.cancelRequestId);
+  bool _isCancelled(SearchEngineRequest r) {
+    requests.add(r);
+    return r.cancelRequestId != null && cancelled.contains(r.cancelRequestId);
+  }
 
   @override
   Future<void> cancelLexicalSearch(int requestId) async =>
       cancelled.add(requestId);
 
-  UserRegexStreamUpdate _update({
-    List<SearchResult> results = const [],
-    int? totalCount,
-    Map<String, int>? bookCounts,
-    int progressTotal = 0,
-    int foundSoFar = 0,
-    bool done = false,
-    bool cancelled = false,
-  }) => UserRegexStreamUpdate(
-    kind: UserRegexKind.crossSpace,
-    results: results,
-    matchRanges: const [],
-    totalCount: totalCount,
-    bookCounts: bookCounts,
-    foundSoFar: foundSoFar,
-    progressDone: progressTotal == 0 ? 0 : 1,
-    progressTotal: progressTotal,
-    truncated: false,
-    done: done,
-    cancelled: cancelled,
-  );
+  @override
+  void primeHighlightPattern(SearchEngineRequest request) =>
+      primed.add(request);
 
   @override
-  Stream<UserRegexStreamUpdate> searchUserRegexStream(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) async* {
-    regexRequests.add(request);
-    if (_isCancelled(request)) {
-      yield _update(done: true, cancelled: true);
-      return;
-    }
-    yield _update(progressTotal: 2, foundSoFar: 1);
-    yield _update(
-      results: [
+  Stream<SearchResultList> search(SearchEngineRequest r) async* {
+    if (_isCancelled(r)) return;
+    yield FakeResultList(
+      [
         SearchResult(
           title: 'book',
           reference: 'line 3',
@@ -236,24 +199,13 @@ class _RegexEngine extends RecordingSearchEngine {
           continuesToNextLine: false,
         ),
       ],
+      bookCounts: const {'id:1': 1},
     );
-    yield _update(totalCount: 1, bookCounts: const {'id:1': 1}, done: true);
   }
 
-  void _check(SearchEngineRequest r) {
-    regexRequests.add(r);
+  @override
+  Future<Map<String, int>> countByBook(SearchEngineRequest r) async {
     if (_isCancelled(r)) throw SearchCancelledException('search cancelled');
-  }
-
-  @override
-  Future<CountResult> countUserRegex(SearchEngineRequest r) async {
-    _check(r);
-    return const CountResult(count: 2, truncated: false);
-  }
-
-  @override
-  Future<BookCountResult> countByBookUserRegex(SearchEngineRequest r) async {
-    _check(r);
-    return const BookCountResult(counts: {'id:1': 2}, truncated: false);
+    return const {'id:1': 1};
   }
 }

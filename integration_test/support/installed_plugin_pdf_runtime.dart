@@ -200,8 +200,7 @@ class _PdfRuntime {
         'screen': 'PdfBookScreen',
         'visibleRenderState':
             _tab!.pdfViewerController.visibleRenderState.value.name,
-        'meaning':
-            'Final page images painted into the layer tree, not a GPU-present measurement.',
+        'meaning': 'Final page images painted into the layer tree, not a GPU-present measurement.',
         'targetPage': 1,
         'reportedPage': _tab!.pdfViewerController.pageNumber,
         'targetCenterVisible': true,
@@ -388,8 +387,7 @@ class _PdfRuntime {
       'originalWindow': window.original,
       'primaryPath': book.path,
       'secondaryPath': secondaryBook.path,
-      'activityMeaning':
-          'Overlapping submitted raster and transition futures; native threads are not instrumented.',
+      'activityMeaning': 'Overlapping submitted raster and transition futures; native threads are not instrumented.',
       'physicalSleep': 'notRun',
       'multipleNativeWindows': 'notRun',
       'actions': <Map<String, Object?>>[],
@@ -669,10 +667,12 @@ class _PdfRuntime {
   }
 
   Future<List<int>> verifyIndex(PdfBook book) async {
-    final hits = await const SearchRepository().searchLiteralPhrase(
-      installedPdfQuery,
-      [],
-      100,
+    final hits = await const SearchRepository().searchTexts(
+      const SearchEngineRequest(
+        query: installedPdfQuery,
+        facets: [],
+        limit: 100,
+      ),
     );
     final own = hits
         .where((hit) => hit.filePath == BookIdentity.indexedFilePath(book))

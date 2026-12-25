@@ -1,5 +1,6 @@
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show Listenable, visibleForTesting;
 import 'package:otzaria/search/models/search_engine_types.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 import 'package:otzaria/search/models/search_configuration.dart'
     show SearchMode;
 import 'package:otzaria/data/data_providers/tantivy_data_provider.dart';
@@ -9,23 +10,7 @@ import 'package:otzaria/search/seforim/seforim_backend.dart';
 export 'package:otzaria/search/search_engine_gateway.dart'
     show SearchEngineRequest;
 
-/// ה-snapshot נלכד לפני תחילת הזרם, ונישא על העדכון הראשון בלבד. עטיפת
-/// העדכון הקיים משמרת את מספר המנות ואת כל השדות גם לצרכני תוספים.
-class SearchSnapshotUpdate extends SearchStreamUpdate {
-  final String snapshot;
-  final SearchStreamUpdate update;
-
-  SearchSnapshotUpdate(this.snapshot, this.update)
-    : super(
-        totalCount: update.totalCount,
-        bookCounts: update.bookCounts,
-        results: update.results,
-        truncated: update.truncated,
-        groupCount: update.groupCount,
-      );
-}
-
-/// העמוד שייך לתוכן או לסדר שונים מאלה של התוצאות שכבר מוצגות.
+/// התוכן או הסדר של האינדקס אינם אלה שהתוצאות המוצגות נמצאו בהם.
 class SearchSnapshotChanged implements Exception {
   const SearchSnapshotChanged();
 }
@@ -40,7 +25,7 @@ class SearchRepository {
     this._engineProvider,
   });
 
-  Future<SearchEngineOperations> _engine({SearchEngineRequest? request}) async {
+  Future<SearchEngineOperations> _engine() async {
     final provider = _engineProvider;
     if (provider != null) return provider();
 
@@ -56,37 +41,29 @@ class SearchRepository {
   @visibleForTesting
   static Future<SearchEngineOperations> Function()? debugEngine;
 
-  /// ביטוי ליטרלי בסדר הקטלוג, ללא הרחבות של מילות השאילתה.
-  Future<List<SearchResult>> searchLiteralPhrase(
-    String query,
-    List<String> facets,
-    int limit, {
-    int offset = 0,
-    bool includeAdjacentLine = false,
-  }) async {
-    final engine = await _engine();
-    final request = SearchEngineRequest(
-      query: query,
-      facets: facets,
-      limit: limit,
-      offset: offset,
-      order: ResultsOrder.catalogue,
-    );
-    return _gateway.searchLiteralPhrase(
-      engine,
-      request,
-      includeAdjacentLine: includeAdjacentLine,
-    );
+  /// מריץ את [request] פעם אחת ומוסר את רשימת התוצאות, ארוכה יותר ככל
+  /// שנמצאות עוד ולבסוף שלמה עם הספירות; ראו [SearchEngineOperations.search].
+  /// השורות המוצגות נקראות מהרשימה.
+  Stream<SearchResultList> searchLists(SearchEngineRequest request) async* {
+    yield* _gateway.search(await _engine(), request);
   }
 
-  Future<List<SearchResult>> searchTexts(SearchEngineRequest request) async {
-    final engine = await _engine(request: request);
-    final expected = request.expectedSnapshot;
-    if (expected != null) await _verifySnapshot(engine, expected, request);
-    final results = await _gateway.search(engine, request);
-    if (expected != null) await _verifySnapshot(engine, expected, request);
-    return results;
+  /// השורות הראשונות של [request], עד [SearchEngineRequest.limit] (0 — כולן).
+  Future<List<SearchResult>> searchTexts(SearchEngineRequest request) async =>
+      _gateway.firstRows(await _engine(), request);
+
+  /// האם האינדקס שבו נמצאה [list] הוא עדיין האינדקס הנוכחי.
+  Future<bool> isCurrent(SearchResultList list) async {
+    final snapshot = list.snapshot;
+    if (snapshot == null) return true;
+    final engine = await _engine();
+    return engine is SearchSnapshotEngineOperations &&
+        await (engine as SearchSnapshotEngineOperations).searchSnapshot() ==
+            snapshot;
   }
+
+  /// מודיע כשהספרייה נפתחה: מה שנכשל בזמן שמסד הנתונים היה סגור ניתן לקריאה.
+  Listenable get opened => SeforimBackend.instance.opened;
 
   /// תבנית לקורא PDF: צורת השאילתה (הדגשת מילים בעמוד).
   Future<HighlightPattern?> preparePdfWordHighlightPattern(
@@ -110,39 +87,10 @@ class SearchRepository {
     );
   }
 
-  /// מאמת שמקורות החיפוש והאינדקס עדיין תואמים לעמוד שכבר נשלף.
-  Future<void> verifySearchSnapshot(
-    String expected, {
-    SearchEngineRequest? request,
-  }) async => _verifySnapshot(await _engine(), expected, request);
-
-  Future<void> _verifySnapshot(
-    SearchEngineOperations engine,
-    String expected,
-    SearchEngineRequest? request,
-  ) async {
-    if (engine is! SearchSnapshotEngineOperations) {
-      throw const SearchSnapshotChanged();
-    }
-    final current = await (engine as SearchSnapshotEngineOperations)
-        .searchSnapshot();
-    if (current == expected) return;
-    throw const SearchSnapshotChanged();
-  }
-
   /// חיפוש חכם בסדר הספר, בלי חיתוך לפי דירוג סמנטי.
   Future<List<SearchResult>> searchSmartLexical(
     SearchEngineRequest request,
-  ) async => (await _engine(request: request)).searchSmartLexical(request);
-
-  /// Performs a combined search + count in a single engine pass.
-  /// Returns total hit count alongside paged results, without streaming.
-  /// Prefer this over separate search() + count() calls when streaming is not needed.
-  ///
-  /// Returns a Future containing [SearchPageResult] with results and totalCount
-  Future<SearchPageResult> searchTextsAndCount(
-    SearchEngineRequest request,
-  ) async => _gateway.searchAndCount(await _engine(request: request), request);
+  ) async => _gateway.firstSmartRows(await _engine(), request);
 
   /// עוצר במנוע את קריאות החיפוש שנשאו את [requestId] (זרם, ספירות, `/…/`).
   /// לא נוגע במנוע שעוד לא נפתח.
@@ -152,26 +100,5 @@ class SearchRepository {
       return TantivyDataProvider.instance.cancelLexicalSearch(requestId);
     }
     await (await provider()).cancelLexicalSearch(requestId);
-  }
-
-  /// חיפוש בזרם של chunks. האירוע הראשון נושא גם את הספירה הכוללת
-  /// ואת הספירה לפי ספר — מחושבות באותו מעבר אינדקס של החיפוש עצמו, במקום
-  /// שלוש ריצות נפרדות של אותה שאילתה.
-  Stream<SearchStreamUpdate> searchTextsStreamWithCounts(
-    SearchEngineRequest request, {
-    int chunkSize = 50,
-  }) async* {
-    final engine = await _engine(request: request);
-    String? snapshot = engine is SearchSnapshotEngineOperations
-        ? await (engine as SearchSnapshotEngineOperations).searchSnapshot()
-        : null;
-    await for (final update in _gateway.searchStreamWithCounts(
-      engine,
-      request,
-      chunkSize: chunkSize,
-    )) {
-      yield snapshot == null ? update : SearchSnapshotUpdate(snapshot, update);
-      snapshot = null;
-    }
   }
 }

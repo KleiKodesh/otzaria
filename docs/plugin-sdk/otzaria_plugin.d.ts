@@ -592,7 +592,7 @@ export interface SearchQueryChunk {
   /** מספר ה-chunk, החל מ-0. */
   sequence: number;
   results: SearchQueryHit[];
-  /** הספירה, או null עד שהיא זמינה. ברג'קס חוצה רווחים הספירה עשויה להגיע אחרי התוצאות. */
+  /** הספירה, או null במנות שנשלחו לפני סיום הסריקה. עם grouping כל המנות נשלחות אחריו. */
   total: number | null;
   groupCount: number | null;
   /** `true` = שאילתה רחבה מדי; התוצאות והספירה חלקיות. */
@@ -2443,8 +2443,8 @@ export interface OtzariaEventMap {
    *
    * Fired once per search, after the final count is known. Not fired for an
    * empty query, no selected categories, a cancelled or superseded search, an
-   * error, or "load more" results. Changing a setting that re-runs the search
-   * (sort, result limit, distance) is a new search and fires again.
+   * error, or scrolling through the results. Changing a setting that re-runs the search
+   * (sort, grouping, distance) is a new search and fires again.
    */
   'search.completed': {
     /** Identifies the search tab; valid while the tab lives in this session. */
@@ -2465,7 +2465,7 @@ export interface OtzariaEventMap {
     /** True when the engine stopped counting early: `total` is then a lower bound,
      * so `total < N` does not prove fewer than N results exist. */
     truncated: boolean;
-    /** How many results were loaded into the list (at most the result limit). */
+    /** Rows in the list: results, or groups when grouping is on. Not limited. */
     returned: number;
   };
   /** A checked static search row routed submission to its owning plugin. */

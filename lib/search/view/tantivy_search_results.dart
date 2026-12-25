@@ -103,7 +103,9 @@ typedef _PreviewSelection = ({
 
 class TantivySearchResultsState extends State<TantivySearchResults> {
   static const int _maxUnbrokenWordLength = 12;
-  static const double _loadMoreThreshold = 200;
+
+  /// גובה כרטיס שהשורה שלו עוד לא נטענה.
+  static const double _pendingCardHeight = 96;
   static const int _snippetCacheCapacity = 300;
   final ScrollController _scrollController = ScrollController();
   final ListController _engineListController = ListController();
@@ -121,13 +123,13 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
       >{};
   final Map<String, SearchResultBookDisplay> _bookDisplays = {};
   final Set<String> _bookDisplayLoads = {};
-  bool _isAutoLoadInFlight = false;
+  bool _reportingShownRows = false;
   late SearchResultParashaResolver _parashaResolver;
   StreamSubscription<LibraryState>? _parashaCatalogSubscription;
   List<SearchResult>? _pendingParashaResults;
   bool _loadingParashaLabels = false;
 
-  /// חתימת החיפוש האחרון, להבחנה בין חיפוש חדש לטעינת המשך ששומרת גלילה.
+  /// חתימת החיפוש האחרון, להבחנה בין חיפוש חדש לתוצאות נוספות ששומרות גלילה.
   String? _lastSearchSignature;
   String? _lastFacets;
   late SearchState _previewResultsState;
@@ -250,9 +252,8 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
   @override
   void initState() {
     super.initState();
-    _scrollController.addListener(_handleScroll);
     _anchor = SelectedResultAnchor(_scrollController);
-    // אתחול החתימה מה-state הנוכחי כדי שהשינוי הראשון (למשל טעינת המשך בטאב
+    // אתחול החתימה מה-state הנוכחי כדי שהשינוי הראשון (למשל תוצאות שנוספו בטאב
     // חיפוש משוחזר) לא ייחשב בטעות ל"חיפוש חדש" ויאפס את הגלילה.
     final searchState = context.read<SearchBloc>().state;
     _previewResultsState = searchState;
@@ -276,10 +277,10 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
           return;
         }
         setState(() {});
-        _queueParashaLabels(context.read<SearchBloc>().state.results);
+        _queueParashaLabels(context.read<SearchBloc>().state.loadedResults);
       });
     }
-    _queueParashaLabels(searchState.results);
+    _queueParashaLabels(searchState.loadedResults);
   }
 
   void _initializeParashaResolver() {
@@ -303,7 +304,7 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
         oldWidget.parashaResolver != widget.parashaResolver) {
       _parashaResolver.dispose();
       _initializeParashaResolver();
-      _queueParashaLabels(context.read<SearchBloc>().state.results);
+      _queueParashaLabels(context.read<SearchBloc>().state.loadedResults);
     }
   }
 
@@ -322,7 +323,10 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
         final changed = await _parashaResolver.load(results);
         if (!mounted) return;
         if (!_parashaResolver.isCatalogCurrent) {
-          _pendingParashaResults ??= context.read<SearchBloc>().state.results;
+          _pendingParashaResults ??= context
+              .read<SearchBloc>()
+              .state
+              .loadedResults;
         }
         if (changed) setState(() {});
       }
@@ -331,7 +335,7 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
     }
   }
 
-  /// חתימת חיפוש: זהה בין chunks של אותו חיפוש ובטעינת המשך, ומשתנה בכל
+  /// חתימת חיפוש: זהה כל עוד אותו חיפוש מתארך, ומשתנה בכל
   /// הגדרה שמריצה חיפוש מחדש. הסינון בעץ אינו חלק ממנה ונבדק בנפרד.
   String _searchSignature(SearchState state) {
     final config = state.configuration;
@@ -339,46 +343,19 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
         '${config.distance} ${config.resultGrouping}';
   }
 
-  void _handleScroll() {
-    if (!_scrollController.hasClients) {
-      return;
-    }
-
-    if (_scrollController.position.extentAfter > _loadMoreThreshold) {
-      return;
-    }
-
-    _maybeLoadMore();
-  }
-
-  void _maybeLoadMore() {
-    if (!mounted || _isAutoLoadInFlight) {
-      return;
-    }
-
-    final state = context.read<SearchBloc>().state;
-    // במצב איחוד הרשימה נספרת בקבוצות — displayTotal מחזיר totalGroups.
-    final hasMoreResults = state.hasMoreEngineResults;
-
-    if (state.isLoading || !hasMoreResults) {
-      return;
-    }
-
-    _isAutoLoadInFlight = true;
-    context.read<SearchBloc>().add(
-      LoadMoreResults(
-        customSpacing: widget.tab.spacingValues,
-        alternativeWords: widget.tab.alternativeWords,
-        searchOptions: widget.tab.effectiveSearchOptions(
-          query: context.read<SearchBloc>().state.searchQuery,
-        ),
-        negativeCustomSpacing: widget.tab.negativeSpacingValues,
-        negativeAlternativeWords: widget.tab.negativeAlternativeWords,
-        negativeSearchOptions: widget.tab.effectiveNegativeSearchOptions(
-          query: context.read<SearchBloc>().state.negativeQuery,
-        ),
-      ),
-    );
+  /// מודיע לחיפוש אילו שורות מוצגות, כדי שיקרא את אלה שסביבן בלבד. נקרא
+  /// כשנבנים כרטיסים: בגלילה, בקפיצה ובהחלפת התוצאות.
+  void _reportShownRows() {
+    if (_reportingShownRows) return;
+    _reportingShownRows = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _reportingShownRows = false;
+      if (!mounted || !_engineListController.isAttached) return;
+      final range = _engineListController.visibleRange;
+      final bloc = context.read<SearchBloc>();
+      if (range == null || bloc.isClosed) return;
+      bloc.add(ShowResultRows(range.first, range.last + 1));
+    });
   }
 
   String _formatTitleForWrapping(String title) {
@@ -393,7 +370,6 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
     unawaited(_parashaCatalogSubscription?.cancel());
     _pendingParashaResults = null;
     _parashaResolver.dispose();
-    _scrollController.removeListener(_handleScroll);
     _anchor.dispose();
     _engineListController.dispose();
     _scrollController.dispose();
@@ -501,16 +477,11 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
     if (isPreviewing ? cardIndex != null : cardIndex == null) {
       return KeyEventResult.ignored;
     }
-    final results = widget.tab.searchBloc.state.results;
+    final searchState = widget.tab.searchBloc.state;
+    final results = searchState.results;
     // תוצאה חיצונית (או sibling מאוחד) אינה ברשימה הראשית — אין ממנה ניווט.
     final currentIndex = isPreviewing
-        ? results.indexWhere(
-            (r) => target.matchesResult(
-              filePath: r.filePath,
-              segment: r.segment.toInt(),
-              isPdf: r.isPdf,
-            ),
-          )
+        ? _indexOfPreview(searchState, target)
         : cardIndex!;
     if (currentIndex < 0) return KeyEventResult.ignored;
     final nextIndex = currentIndex + (isDown ? 1 : -1);
@@ -518,19 +489,27 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
     if (nextIndex < 0) {
       return isPreviewing ? KeyEventResult.handled : KeyEventResult.ignored;
     }
-    if (nextIndex >= results.length) {
-      _maybeLoadMore();
+    if (nextIndex >= results.length) return KeyEventResult.handled;
+    final next = results[nextIndex];
+    if (next == null) {
+      // השורה רחוקה מהמוצג: מעבר אליה טוען אותה, והחץ הבא ממשיך ממנה.
+      if (_engineListController.isAttached && _scrollController.hasClients) {
+        _engineListController.jumpToItem(
+          index: nextIndex,
+          scrollController: _scrollController,
+          alignment: 0.5,
+        );
+      }
       return KeyEventResult.handled;
     }
     if (!isPreviewing) {
       _ensureResultVisible(
         nextIndex,
         forward: isDown,
-        focusResult: results[nextIndex],
+        focusResult: next,
       );
       return KeyEventResult.handled;
     }
-    final next = results[nextIndex];
     _togglePreview(
       card: (index: nextIndex, result: next),
       title: next.title,
@@ -542,6 +521,27 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
     );
     _ensureResultVisible(nextIndex, forward: isDown);
     return KeyEventResult.handled;
+  }
+
+  /// מקום התוצאה שבתצוגה המקדימה ברשימה: בין השורות הטעונות, או הכרטיס
+  /// שנבחר גם אחרי שנגלל רחוק והשורה שלו שוחררה.
+  int _indexOfPreview(SearchState state, SearchPreviewTarget target) {
+    bool matches(SearchResult r) => target.matchesResult(
+      filePath: r.filePath,
+      segment: r.segment.toInt(),
+      isPdf: r.isPdf,
+    );
+    final loaded = state.indexOfLoaded(matches);
+    if (loaded >= 0) return loaded;
+    final selection = _previewSelection;
+    final card = selection?.engineCard;
+    return card != null &&
+            identical(selection?.target, target) &&
+            card.index < state.results.length &&
+            state.results[card.index] == null &&
+            matches(card.result)
+        ? card.index
+        : -1;
   }
 
   /// PageDown/PageUp — גלילת הרשימה במסך: ה-`ScrollAction` של Flutter מחפש
@@ -577,9 +577,16 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
     return frameContext?.findRenderObject();
   }
 
+  /// אותה תוצאה; שורה שנקראה שוב היא אובייקט אחר.
+  static bool _sameResult(SearchResult? a, SearchResult b) =>
+      a != null &&
+      a.filePath == b.filePath &&
+      a.segment == b.segment &&
+      a.isPdf == b.isPdf;
+
   static bool _containsCard(SearchState state, _ResultCard card) =>
       card.index < state.results.length &&
-      identical(state.results[card.index], card.result);
+      _sameResult(state.results[card.index], card.result);
 
   SelectedResultCard _engineAnchorCard(_ResultCard card) {
     final bloc = widget.tab.searchBloc;
@@ -642,7 +649,8 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
     if (!_scrollController.hasClients) return;
     if (focusResult != null) {
       final results = widget.tab.searchBloc.state.results;
-      if (index >= results.length || !identical(results[index], focusResult)) {
+      if (index >= results.length ||
+          !_sameResult(results[index], focusResult)) {
         return;
       }
     }
@@ -743,8 +751,8 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
         : target;
   }
 
-  /// התוצאה ברשימה (גם בתוך קבוצה מאוחדת), או בספר שבתוך הסינון כשנותרו
-  /// תוצאות לטעינה.
+  /// התוצאה ברשימה (גם בתוך קבוצה מאוחדת), או בספר שבתוך הסינון כשלא כל
+  /// השורות טעונות.
   bool _inFilteredResults(SearchState state, SearchPreviewTarget target) {
     final selection = _previewSelection;
     final engineCard = selection?.engineCard;
@@ -759,7 +767,8 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
         )) {
       return true;
     }
-    if (!state.isCounting && !state.hasMoreEngineResults) {
+    if (!state.isCounting &&
+        state.loadedResults.length == state.results.length) {
       return false;
     }
     for (final prefix in const ['/author/', '/era/', '/base']) {
@@ -795,7 +804,7 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
   }) {
     bool matches(String path, BigInt index, bool pdf) =>
         path == filePath && index.toInt() == segment && pdf == isPdf;
-    return state.results.any(
+    return state.loadedResults.any(
       (result) =>
           matches(result.filePath, result.segment, result.isPdf) ||
           result.merged.any((s) => matches(s.filePath, s.segment, s.isPdf)),
@@ -1091,17 +1100,13 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
               previous.currentFacets.join('|') !=
                   current.currentFacets.join('|'),
           listener: (context, state) {
-            _queueParashaLabels(state.results);
+            _queueParashaLabels(state.loadedResults);
             // שינוי הגדרות עשוי להקדים את החלפת התוצאות; הוא אינו מוכיח התאמה.
             if (!identical(state.results, _previewResultsState.results)) {
               _previewResultsState = state;
             }
-            if (!state.isLoading) {
-              _isAutoLoadInFlight = false;
-            }
-
-            // רק חיפוש חדש או סינון אחר מאפסים גלילה; מקטעים ועמודי המשך
-            // שומרים מיקום.
+            // רק חיפוש חדש או סינון אחר מאפסים גלילה; תוצאות שנוספו וחיפוש
+            // שרץ שוב מעצמו שומרים מיקום.
             final signature = _searchSignature(state);
             final facets = state.currentFacets.join('|');
             if (signature != _lastSearchSignature) {
@@ -1122,12 +1127,7 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
 
             _syncFilteredOutPreview(state);
 
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) {
-                _handleScroll();
-              }
-            });
-            unawaited(_warnForStaleResults(state.results));
+            unawaited(_warnForStaleResults(state.loadedResults));
           },
           child: BlocBuilder<SearchBloc, SearchState>(
             // השדות שהרשימה מציגה; "איתור ספר" וספירות העץ אינם ביניהם.
@@ -1157,7 +1157,7 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
     if (!_parashaResolver.isCatalogCurrent) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && !_parashaResolver.isCatalogCurrent) {
-          _queueParashaLabels(context.read<SearchBloc>().state.results);
+          _queueParashaLabels(context.read<SearchBloc>().state.loadedResults);
         }
       });
     }
@@ -1340,7 +1340,7 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
     return [
       _buildEngineListSliver(state),
       // אחרי התוצאות האחרונות: המשך החיפוש בתוסף שהצהיר resultsAction.
-      if (!state.hasMoreEngineResults)
+      if (!state.isCounting)
         SliverToBoxAdapter(
           child: PluginSearchResultsActions(
             tab: widget.tab,
@@ -1352,12 +1352,6 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
   }
 
   Widget _buildEngineListSliver(SearchState state) {
-    // (במצב איחוד הספירה היא בקבוצות — displayTotal).
-    final hasMoreResults = state.hasMoreEngineResults;
-    final showInlineLoadingIndicator =
-        state.isLoading && state.results.isNotEmpty && !hasMoreResults;
-    final showLoadMoreButton = hasMoreResults;
-
     // אפשרויות אפקטיביות זהות לכל איטם ב-build הנוכחי -
     // מחשבים פעם אחת מחוץ ל-itemBuilder כדי לחסוך עבודה
     final effectiveOptions = widget.tab.effectiveSearchOptions(
@@ -1375,70 +1369,33 @@ class TantivySearchResultsState extends State<TantivySearchResults> {
       // SliverList בונה בקפיצה בפס הגלילה כל כרטיס שבדרך (#4766).
       sliver: SuperSliverList.builder(
         listController: _engineListController,
-        itemCount:
-            state.results.length +
-            ((showInlineLoadingIndicator || showLoadMoreButton) ? 1 : 0),
+        itemCount: state.results.length + (state.isLoading ? 1 : 0),
         itemBuilder: (context, index) {
-          // האיטם האחרון מציג אינדיקטור טעינה בזמן הזרמה,
-          // או כפתור pagination כשיש עוד תוצאות בשרת.
+          _reportShownRows();
+          // האיטם האחרון: החיפוש עוד רץ ותוצאות נוספות יתווספו.
           if (index == state.results.length) {
-            // כשהבלוק החיצוני יושב אחרי תוצאות המנוע, "מרחק מתחתית הגלילה"
-            // כבר אינו מודד את סוף תוצאות המנוע — לכן עצם הופעת האיטם האחרון
-            // בטווח הבנייה מפעילה טעינת-המשך (בנוסף ל-listener של הגלילה).
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) _maybeLoadMore();
-            });
-            if (showInlineLoadingIndicator) {
-              return const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16.0),
-                child: Center(
-                  child: Column(
-                    children: [
-                      LoadingIndicator(),
-                      SizedBox(height: 8),
-                      Text('טוען תוצאות...'),
-                    ],
-                  ),
-                ),
-              );
-            }
-
-            final remainingText =
-                'טען תוצאות נוספות (${state.pageableTotal - state.results.length})';
-            return Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16.0),
+            return const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16.0),
               child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 260),
-                  child: ActionButton.neutral(
-                    text: state.isLoading ? 'טוען...' : remainingText,
-                    onPressed: () {
-                      context.read<SearchBloc>().add(
-                        LoadMoreResults(
-                          customSpacing: widget.tab.spacingValues,
-                          alternativeWords: widget.tab.alternativeWords,
-                          searchOptions: effectiveOptions,
-                          negativeCustomSpacing:
-                              widget.tab.negativeSpacingValues,
-                          negativeAlternativeWords:
-                              widget.tab.negativeAlternativeWords,
-                          negativeSearchOptions: widget.tab
-                              .effectiveNegativeSearchOptions(
-                                query: state.negativeQuery,
-                              ),
-                        ),
-                      );
-                    },
-                    isLoading: state.isLoading,
-                    icon: state.isLoading
-                        ? null
-                        : FluentIcons.arrow_download_24_regular,
-                  ),
+                child: Column(
+                  children: [
+                    LoadingIndicator(),
+                    SizedBox(height: 8),
+                    Text('טוען תוצאות...'),
+                  ],
                 ),
               ),
             );
           }
           final result = state.results[index];
+          if (result == null) {
+            return const ResultCardFrame(
+              child: SizedBox(
+                height: _pendingCardHeight,
+                width: double.infinity,
+              ),
+            );
+          }
           final card = BlocBuilder<SettingsBloc, SettingsState>(
             builder: (context, settingsState) {
               final colorScheme = Theme.of(context).colorScheme;

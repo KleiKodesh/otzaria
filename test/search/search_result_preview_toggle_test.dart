@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:otzaria/search/models/search_engine_types.dart';
 
 import 'package:bloc_test/bloc_test.dart';
@@ -412,14 +413,14 @@ void main() {
       searchBloc.updateState(
         _searchState(
           facets: ['/', dimension],
-          results: [_joshua],
+          results: [_joshua, null],
         ).copyWith(totalResults: 2),
       );
       await tester.pump();
       expectChoosePrompt(tester);
       expect(harness.tab.previewTarget.value, same(target));
       searchBloc.updateState(
-        _searchState(results: [_joshua]).copyWith(totalResults: 2),
+        _searchState(results: [_joshua, null]).copyWith(totalResults: 2),
       );
       await tester.pump();
       expect(previewPanel(tester).book?.title, 'בראשית');
@@ -440,7 +441,7 @@ void main() {
     searchBloc.updateState(
       _searchState(
         facets: const [...original, '/author/ג'],
-        results: [_joshua],
+        results: [_joshua, null],
       ).copyWith(totalResults: 2),
     );
     await tester.pump();
@@ -448,7 +449,7 @@ void main() {
     searchBloc.updateState(
       _searchState(
         facets: const ['/', '/author/א'],
-        results: [_joshua],
+        results: [_joshua, null],
       ).copyWith(totalResults: 2),
     );
     await tester.pump();
@@ -456,7 +457,7 @@ void main() {
     searchBloc.updateState(
       _searchState(
         facets: original,
-        results: [_joshua],
+        results: [_joshua, null],
       ).copyWith(totalResults: 2),
     );
     await tester.pump();
@@ -485,7 +486,7 @@ void main() {
     searchBloc.updateState(
       _searchState(
         facets: const ['/', '/author/חדש'],
-        results: [_joshua],
+        results: [_joshua, null],
       ).copyWith(totalResults: 2),
     );
     await tester.pump();
@@ -535,7 +536,7 @@ void main() {
     searchBloc.updateState(
       _searchState(
         facets: const ['/', '/author/חדש'],
-        results: [_joshua],
+        results: [_joshua, null],
       ).copyWith(totalResults: 2),
     );
     await tester.pump();
@@ -566,7 +567,7 @@ void main() {
     expectChoosePrompt(tester);
   });
 
-  testWidgets('עדכון מספר הקבוצות בלבד מסנכרן תצוגה מאוחדת', (tester) async {
+  testWidgets('קבוצה שטרם נטענה ונעלמה מסנכרנת תצוגה מאוחדת', (tester) async {
     final searchBloc = _StaticSearchBloc(_searchState());
     final harness = await pumpResults(
       tester,
@@ -574,12 +575,14 @@ void main() {
       providedSearchBloc: searchBloc,
     );
     await singleTap(tester, harness.resultFinder);
-    final grouped = _searchState(results: [_joshua])
+    final grouped = _searchState(results: [_joshua, null])
         .copyWith(totalResults: 10, totalGroups: 2);
     searchBloc.updateState(grouped);
     await tester.pump();
     expect(previewPanel(tester).book?.title, 'בראשית');
-    searchBloc.updateState(grouped.copyWith(totalGroups: 1));
+    searchBloc.updateState(
+      grouped.copyWith(results: [_joshua], totalGroups: 1),
+    );
     await tester.pump();
     expectChoosePrompt(tester);
   });
@@ -600,7 +603,7 @@ void main() {
     searchBloc.updateState(
       _searchState(
         facets: const ['/', '/author/ב'],
-        results: [_joshua],
+        results: [_joshua, null],
       ).copyWith(totalResults: 2),
     );
     await tester.pump();
@@ -614,7 +617,7 @@ void main() {
     searchBloc.updateState(
       _searchState(
         facets: const ['/', '/author/א'],
-        results: [_joshua],
+        results: [_joshua, null],
       ).copyWith(totalResults: 2),
     );
     await tester.pump();
@@ -746,7 +749,9 @@ SearchState _searchState({
   String query = 'תדע זרעך',
   bool isPdf = false,
   List<String> facets = const ['/'],
-  List<SearchResult>? results,
+
+  /// null: שורה שטרם נטענה.
+  List<SearchResult?>? results,
 }) => SearchState(
   searchQuery: query,
   configuration: SearchConfiguration(currentFacets: facets),

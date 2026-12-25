@@ -1,6 +1,7 @@
 import 'package:otzaria/search/models/search_configuration.dart';
 import 'package:otzaria/search/models/search_query_snapshot.dart';
 import 'package:otzaria/search/models/search_engine_types.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 
 /// סנטינל לזיהוי "פרמטר לא הועבר" ב-copyWith כשהשדה nullable וצריך לאפשר
 /// גם איפוס מפורש ל-null. בלי זה, `null` במשמעות "לא הועבר" ו"אפס אותי
@@ -8,11 +9,11 @@ import 'package:otzaria/search/models/search_engine_types.dart';
 const Object _unset = Object();
 
 class SearchState {
-  /// The search engine accepts requests whose offset plus limit fits this window.
-  static const engineResultWindow = 1000000;
-
   final String? filterQuery;
-  final List<SearchResult> results;
+
+  /// התוצאות (או הקבוצות) באורכן המלא; שורה שרחוקה מהמוצג אינה טעונה והיא
+  /// `null` (ראו [SearchResultRows]).
+  final List<SearchResult?> results;
   final bool isLoading;
 
   /// הספירה הכוללת עדיין אינה סופית; אפס אינו מעיד שאין התאמות.
@@ -23,7 +24,7 @@ class SearchState {
   final int totalResults;
 
   /// מספר הקבוצות כשהחיפוש רץ עם איחוד תוצאות (group_count מהמנוע);
-  /// null בחיפוש שטוח. במצב מאוחד הרשימה והדפדוף נספרים בקבוצות, בעוד
+  /// null בחיפוש שטוח. במצב מאוחד הרשימה נספרת בקבוצות, בעוד
   /// [totalResults] נשאר ספירת התוצאות הגולמית.
   final int? totalGroups;
 
@@ -72,7 +73,7 @@ class SearchState {
   });
 
   SearchState copyWith({
-    List<SearchResult>? results,
+    List<SearchResult?>? results,
     bool? isLoading,
     bool? isCounting,
     String? searchQuery,
@@ -129,12 +130,24 @@ class SearchState {
   bool get hasScopedFacetFilter =>
       searchScopeFacets.isNotEmpty && !searchScopeFacets.contains('/');
   ResultsOrder get sortBy => configuration.sortBy;
-  int get numResults => configuration.numResults;
   ResultGroupingMode get resultGrouping => configuration.resultGrouping;
 
-  /// המונה שהרשימה והדפדוף נמדדים בו: קבוצות כשהאיחוד פעיל, אחרת תוצאות.
-  int get displayTotal => totalGroups ?? totalResults;
+  /// השורות הטעונות בלבד.
+  List<SearchResult> get loadedResults => switch (results) {
+    final SearchResultRows rows => rows.loaded,
+    final List<SearchResult> all => all,
+    final all => all.nonNulls.toList(growable: false),
+  };
 
-  int get pageableTotal => displayTotal.clamp(0, engineResultWindow);
-  bool get hasMoreEngineResults => results.length < pageableTotal;
+  /// המקום ברשימה של השורה הטעונה הראשונה ש-[test] מתאים לה, או -1.
+  int indexOfLoaded(bool Function(SearchResult) test) {
+    final index = loadedResults.indexWhere(test);
+    return switch (results) {
+      final SearchResultRows rows when index >= 0 => rows.start + index,
+      _ => index,
+    };
+  }
+
+  /// המונה שהרשימה נמדדת בו: קבוצות כשהאיחוד פעיל, אחרת תוצאות.
+  int get displayTotal => totalGroups ?? totalResults;
 }

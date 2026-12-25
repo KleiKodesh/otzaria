@@ -15,11 +15,13 @@ import 'package:otzaria/search/bloc/search_bloc.dart';
 import 'package:otzaria/search/bloc/search_event.dart';
 import 'package:otzaria/search/bloc/search_state.dart';
 import 'package:otzaria/search/models/external_search_status.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 import 'package:otzaria/search/utils/index_freshness_warner.dart';
 import 'package:otzaria/search/utils/result_text_status.dart';
 import 'package:otzaria/search/view/search_result_source_tag.dart';
 import 'package:otzaria/search/view/external_search_results_section.dart';
 import 'package:otzaria/search/view/tantivy_search_results.dart';
+import 'package:otzaria/widgets/layout/result_card_frame.dart';
 import 'package:otzaria/settings/engine/settings_bloc.dart';
 import 'package:otzaria/settings/engine/settings_event.dart';
 import 'package:otzaria/settings/engine/settings_state.dart';
@@ -44,9 +46,7 @@ class RecordingSearchBloc extends SearchBloc {
   @override
   void add(SearchEvent event) {
     recordedEvents.add(event);
-    if (event is! LoadMoreResults) {
-      super.add(event);
-    }
+    super.add(event);
   }
 }
 
@@ -312,17 +312,52 @@ void main() {
       expect(cardBuilds, lessThan(200));
     });
 
-    testWidgets('גלילה לתחתית טוענת עוד תוצאות אוטומטית', (tester) async {
+    testWidgets('גלילה מודיעה אילו שורות מוצגות, ואינה מריצה חיפוש', (
+      tester,
+    ) async {
       await tester.pumpWidget(buildWidget());
-
       await tester.pump();
+      ShowResultRows shown() =>
+          searchBloc.recordedEvents.whereType<ShowResultRows>().last;
+      expect(shown().from, 0);
+
       await tester.drag(
         find.byType(CustomScrollView),
         const Offset(0, -100000),
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
 
-      expect(searchBloc.recordedEvents.whereType<LoadMoreResults>().length, 1);
+      expect(shown().from, greaterThan(0));
+      expect(shown().to, greaterThan(90));
+      expect(
+        searchBloc.recordedEvents.where((event) => event is! ShowResultRows),
+        isEmpty,
+      );
+    });
+
+    testWidgets('שורה שעוד לא נטענה תופסת מקום, והכרטיס בא במקומה', (
+      tester,
+    ) async {
+      final all = searchBloc.state.results.nonNulls.toList();
+      searchBloc.emitState(
+        searchBloc.state.copyWith(
+          results: SearchResultRows(all.length, 0, all.sublist(0, 1)),
+        ),
+      );
+      await tester.pumpWidget(buildWidget());
+      await tester.pump();
+      expect(find.byType(EngineResultCard), findsOneWidget);
+      expect(find.byType(ResultCardFrame), findsAtLeastNWidgets(2));
+
+      searchBloc.emitState(
+        searchBloc.state.copyWith(
+          results: SearchResultRows(all.length, 0, all),
+        ),
+      );
+      await tester.pump(); // BlocBuilder
+      await tester.pump();
+      expect(find.byType(EngineResultCard), findsAtLeastNWidgets(2));
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('חיפוש חדש (שינוי קטגוריה) מאפס את הגלילה לראש הרשימה', (

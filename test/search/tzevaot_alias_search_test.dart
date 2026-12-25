@@ -66,7 +66,7 @@ Future<void> main() async {
       'exact gateway request retains its query and adds the source word',
       () async {
         final engine = RecordingSearchEngine();
-        await const SearchEngineGateway().search(
+        await const SearchEngineGateway().firstRows(
           engine,
           const SearchEngineRequest(query: _alias, facets: ['/']),
         );
@@ -82,7 +82,7 @@ Future<void> main() async {
       'negative and positive aliases retain advanced search options',
       () async {
         final engine = RecordingSearchEngine();
-        await const SearchEngineGateway().search(
+        await const SearchEngineGateway().firstRows(
           engine,
           const SearchEngineRequest(
             query: 'אמר $_alias',
@@ -119,7 +119,7 @@ Future<void> main() async {
           ),
           SearchEngineRequest(query: 'קל קה', facets: ['/']),
         ]) {
-          await const SearchEngineGateway().search(engine, request);
+          await const SearchEngineGateway().firstRows(engine, request);
           expect(identical(engine.lastRequest, request), isTrue);
         }
       },

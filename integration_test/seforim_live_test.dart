@@ -267,7 +267,6 @@ void main() {
         SearchConfiguration config = const SearchConfiguration(
           searchMode: SearchMode.advanced,
           distance: 2,
-          numResults: 100,
           resultGrouping: ResultGroupingMode.none,
         ),
         Map<String, bool> global = const {},
@@ -400,7 +399,6 @@ void main() {
             config: SearchConfiguration(
               searchMode: SearchMode.fuzzy,
               distance: d,
-              numResults: 100,
               resultGrouping: ResultGroupingMode.none,
             ),
           );
@@ -560,8 +558,10 @@ void main() {
           ]) {
             final t = await search('user $label', word);
             final s = t.searchBloc.state;
-            if (s.results.isEmpty) throw StateError('user $label: 0 hits');
-            final r = s.results.first;
+            if (s.loadedResults.isEmpty) {
+              throw StateError('user $label: 0 hits');
+            }
+            final r = s.loadedResults.first;
             log(
               'user $label hit: isPdf=${r.isPdf} segment=${r.segment} file=${p.basename(r.filePath)}',
             );
@@ -641,11 +641,11 @@ void main() {
       await scenario('6_hidden', () async {
         await closeAll();
         final t = await search('before hide', qPhrase);
-        final first = t.searchBloc.state.results.first;
+        final first = t.searchBloc.state.loadedResults.first;
         final book = library.getAllBooks().firstWhere(
           (b) => b.title == first.title,
         );
-        final before = t.searchBloc.state.results
+        final before = t.searchBloc.state.loadedResults
             .where((r) => r.title == first.title)
             .length;
         final store = HiddenLibraryStore();
@@ -660,7 +660,7 @@ void main() {
           context.read<LibraryBloc>().add(const HiddenBooksChanged());
           await Future<void>.delayed(const Duration(seconds: 5));
           final t2 = await search('after hide', qPhrase);
-          final after = t2.searchBloc.state.results
+          final after = t2.searchBloc.state.loadedResults
               .where((r) => r.title == first.title)
               .length;
           log(

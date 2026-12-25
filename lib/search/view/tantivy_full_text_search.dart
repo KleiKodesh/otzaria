@@ -285,7 +285,6 @@ class _TantivyFullTextSearchState extends State<TantivyFullTextSearch>
                 countsBuilder: (context, collapsed) =>
                     BlocBuilder<SearchBloc, SearchState>(
                       buildWhen: (previous, current) =>
-                          previous.results.length != current.results.length ||
                           previous.isCounting != current.isCounting ||
                           previous.totalResults != current.totalResults ||
                           previous.totalGroups != current.totalGroups,
@@ -347,13 +346,13 @@ class _TantivyFullTextSearchState extends State<TantivyFullTextSearch>
     final cs = Theme.of(context).colorScheme;
     final muted = TextStyle(fontSize: 14, color: cs.onSurfaceVariant);
     final engineLine = state.isCounting
-        ? '${state.results.length} תוצאות (הספירה מתעדכנת)'
+        ? '${state.displayTotal} תוצאות (הספירה מתעדכנת)'
         : state.totalGroups != null
-        ? '${state.results.length}/${state.totalGroups} תוצאות מאוחדות (מתוך ${state.totalResults})'
-        : '${state.results.length}/${state.totalResults} תוצאות';
+        ? '${state.totalGroups} תוצאות מאוחדות (מתוך ${state.totalResults})'
+        : '${state.totalResults} תוצאות';
     final compactEngineLine = state.isCounting
-        ? '${state.results.length}/…'
-        : '${state.results.length}/${state.totalGroups ?? state.totalResults}';
+        ? '${state.displayTotal}…'
+        : '${state.displayTotal}';
     return ValueListenableBuilder<ExternalSearchStatus?>(
       valueListenable: widget.tab.externalSearchStatus,
       builder: (context, status, _) {

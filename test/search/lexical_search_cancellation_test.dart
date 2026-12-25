@@ -3,15 +3,17 @@ import 'package:otzaria/search/models/search_configuration.dart';
 import 'package:otzaria/search/models/search_engine_types.dart';
 import 'package:otzaria/search/search_engine_gateway.dart';
 import 'package:otzaria/search/search_repository.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 import 'package:otzaria_search/otzaria_search.dart'
     show SearchCancelledException;
 
 import '../support/recording_search_engine.dart';
+import '../support/result_lists.dart';
 
 /// Lexical cancellation through the app's repository and gateway, over an
 /// engine fake that behaves like the seforim engine: a cancelled id is
-/// remembered (also before its search starts), a cancelled search returns no
-/// results and a cancelled count throws [SearchCancelledException].
+/// remembered (also before its search starts), a cancelled search ends with no
+/// list and a cancelled count throws [SearchCancelledException].
 void main() {
   const book = '/cancellation/book';
   late _CancellingEngine engine;
@@ -24,7 +26,7 @@ void main() {
 
   group('cancellation through the repository', () {
     for (final mode in SearchMode.values) {
-      test('paging and combined count carry the id in ${mode.name}', () async {
+      test('rows and lists carry the id in ${mode.name}', () async {
         final id = LexicalSearchRequestIds.next();
         await repository.cancelLexicalSearch(id);
         expect(engine.cancelled, contains(id));
@@ -32,16 +34,12 @@ void main() {
           query: 'moshe',
           facets: const [book],
           limit: 1,
-          offset: 1,
           searchMode: mode,
           cancelRequestId: id,
         );
         expect(await repository.searchTexts(request), isEmpty);
         expect(engine.lastRequest!.cancelRequestId, id);
-        expect(
-          (await repository.searchTextsAndCount(request)).results,
-          isEmpty,
-        );
+        expect(await repository.searchLists(request).toList(), isEmpty);
         expect(engine.lastRequest!.cancelRequestId, id);
         final fresh = SearchEngineRequest(
           query: 'moshe',
@@ -52,8 +50,8 @@ void main() {
         );
         expect(await repository.searchTexts(fresh), isNotEmpty);
         expect(
-          (await repository.searchTextsAndCount(fresh)).results,
-          isNotEmpty,
+          (await repository.searchLists(fresh).single).length,
+          1,
         );
       });
     }
@@ -68,33 +66,17 @@ void main() {
         cancelRequestId: id,
       );
       await expectLater(
-        gateway.count(engine, request),
+        gateway.countByBook(engine, request),
         throwsA(predicate(isSearchCancelledError)),
       );
       // another id is not affected
       expect(
-        await gateway.count(
+        await gateway.countByBook(
           engine,
-          request.withId(LexicalSearchRequestIds.next()),
+          request.copyWith(cancelRequestId: LexicalSearchRequestIds.next()),
         ),
-        1,
+        {'id:1': 1},
       );
-    });
-
-    test('a cancelled lexical stream closes without results', () async {
-      final id = LexicalSearchRequestIds.next();
-      await repository.cancelLexicalSearch(id);
-      final updates = await repository
-          .searchTextsStreamWithCounts(
-            SearchEngineRequest(
-              query: 'moshe',
-              facets: const [book],
-              limit: 20,
-              cancelRequestId: id,
-            ),
-          )
-          .toList();
-      expect(updates, isEmpty);
     });
 
     test('request ids are not reused', () {
@@ -139,74 +121,21 @@ class _CancellingEngine extends RecordingSearchEngine {
     continuesToNextLine: false,
   );
 
-  List<SearchResult> _results(SearchEngineRequest r) {
-    lastRequest = r;
-    return _isCancelled(r) ? const [] : [_hit];
-  }
-
   @override
   Future<void> cancelLexicalSearch(int requestId) async =>
       cancelled.add(requestId);
 
   @override
-  Future<List<SearchResult>> searchExact(SearchEngineRequest r) async =>
-      _results(r);
-  @override
-  Future<List<SearchResult>> searchAdvanced(SearchEngineRequest r) async =>
-      _results(r);
-  @override
-  Future<List<SearchResult>> searchFuzzy(SearchEngineRequest r) async =>
-      _results(r);
-
-  SearchPageResult _page(SearchEngineRequest r) {
-    final results = _results(r);
-    return SearchPageResult(
-      totalCount: results.length,
-      results: results,
-      truncated: false,
-    );
-  }
-
-  @override
-  Future<SearchPageResult> searchAndCountExact(SearchEngineRequest r) async =>
-      _page(r);
-  @override
-  Future<SearchPageResult> searchAndCountAdvanced(
-    SearchEngineRequest r,
-  ) async => _page(r);
-  @override
-  Future<SearchPageResult> searchAndCountFuzzy(SearchEngineRequest r) async =>
-      _page(r);
-
-  int _count(SearchEngineRequest r) {
-    lastRequest = r;
-    if (_isCancelled(r)) throw SearchCancelledException('search cancelled');
-    return 1;
-  }
-
-  @override
-  Future<int> countExact(SearchEngineRequest r) async => _count(r);
-  @override
-  Future<int> countAdvanced(SearchEngineRequest r) async => _count(r);
-  @override
-  Future<int> countFuzzy(SearchEngineRequest r) async => _count(r);
-
-  @override
-  Stream<SearchStreamUpdate> searchStreamWithCounts(
-    SearchEngineRequest r, {
-    required int chunkSize,
-  }) async* {
+  Stream<SearchResultList> search(SearchEngineRequest r) async* {
     lastRequest = r;
     if (_isCancelled(r)) return;
-    yield SearchStreamUpdate(results: [_hit], truncated: false);
+    yield FakeResultList([_hit]);
   }
-}
 
-extension on SearchEngineRequest {
-  SearchEngineRequest withId(int id) => SearchEngineRequest(
-    query: query,
-    facets: facets,
-    limit: limit,
-    cancelRequestId: id,
-  );
+  @override
+  Future<Map<String, int>> countByBook(SearchEngineRequest r) async {
+    lastRequest = r;
+    if (_isCancelled(r)) throw SearchCancelledException('search cancelled');
+    return const {'id:1': 1};
+  }
 }

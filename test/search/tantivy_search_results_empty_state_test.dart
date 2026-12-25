@@ -30,9 +30,7 @@ class RecordingSearchBloc extends SearchBloc {
   @override
   void add(SearchEvent event) {
     received.add(event);
-    if (event is! LoadMoreResults) {
-      super.add(event);
-    }
+    super.add(event);
   }
 }
 

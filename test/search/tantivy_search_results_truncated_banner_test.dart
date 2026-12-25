@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/search/bloc/search_bloc.dart';
-import 'package:otzaria/search/bloc/search_event.dart';
 import 'package:otzaria/search/bloc/search_state.dart';
 import 'package:otzaria/search/models/search_configuration.dart';
 import 'package:otzaria/search/view/tantivy_search_results.dart';
@@ -20,13 +19,6 @@ class MockSettingsBloc extends MockBloc<SettingsEvent, SettingsState>
 class RecordingSearchBloc extends SearchBloc {
   RecordingSearchBloc(SearchState initialSearchState) {
     emit(initialSearchState);
-  }
-
-  @override
-  void add(SearchEvent event) {
-    if (event is! LoadMoreResults) {
-      super.add(event);
-    }
   }
 }
 

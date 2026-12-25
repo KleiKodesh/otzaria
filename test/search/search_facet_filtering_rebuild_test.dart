@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:otzaria/search/models/search_engine_types.dart';
 
 import 'package:bloc_test/bloc_test.dart';
@@ -230,7 +231,9 @@ void main() {
     state = state.copyWith(isLoading: false, results: [result(3)]);
     await emit(tester, state);
     state = state.copyWith(
-      configuration: state.configuration.copyWith(numResults: 200),
+      configuration: state.configuration.copyWith(
+        sortBy: ResultsOrder.relevance,
+      ),
     );
     await emit(tester, state);
 

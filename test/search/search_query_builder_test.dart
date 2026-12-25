@@ -1,9 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:otzaria/search/models/search_engine_types.dart';
 import 'package:otzaria/search/models/search_configuration.dart';
 import 'package:otzaria/search/search_engine_gateway.dart';
 import 'package:otzaria/search/search_query_builder.dart';
 
+import '../support/recording_search_engine.dart';
 import '../support/search_engine_test_init.dart';
 
 Future<void> main() async {
@@ -359,254 +359,23 @@ Future<void> main() async {
   group('SearchEngineGateway', () {
     const gateway = SearchEngineGateway();
 
-    final routes =
-        <
-          (
-            String,
-            Future<Object?> Function(
-              SearchEngineOperations engine,
-              SearchEngineRequest request,
-            ),
-            List<_EngineCall>,
-          )
-        >[
-          (
-            'search',
-            gateway.search,
-            [
-              _EngineCall.searchExact,
-              _EngineCall.searchAdvanced,
-              _EngineCall.searchFuzzy,
-            ],
-          ),
-          (
-            'searchAndCount',
-            gateway.searchAndCount,
-            [
-              _EngineCall.searchAndCountExact,
-              _EngineCall.searchAndCountAdvanced,
-              _EngineCall.searchAndCountFuzzy,
-            ],
-          ),
-          (
-            'count',
-            gateway.count,
-            [
-              _EngineCall.countExact,
-              _EngineCall.countAdvanced,
-              _EngineCall.countFuzzy,
-            ],
-          ),
-          (
-            'countByBook',
-            gateway.countByBook,
-            [
-              _EngineCall.countByBookExact,
-              _EngineCall.countByBookAdvanced,
-              _EngineCall.countByBookFuzzy,
-            ],
-          ),
-          (
-            'getFacetCounts',
-            (engine, request) =>
-                gateway.getFacetCounts(engine, request, facetPrefix: '/'),
-            [
-              _EngineCall.getFacetCountsExact,
-              _EngineCall.getFacetCountsAdvanced,
-              _EngineCall.getFacetCountsFuzzy,
-            ],
-          ),
-        ];
+    for (final mode in SearchMode.values) {
+      test('חיפוש וספירה במצב ${mode.name} מגיעים למנוע כפי שהם', () async {
+        final engine = RecordingSearchEngine();
+        final request = SearchEngineRequest(
+          query: 'שלום עולם',
+          facets: const ['/'],
+          searchMode: mode,
+          distance: 2,
+        );
 
-    for (final (name, invoke, expectedCalls) in routes) {
-      test('$name מפנה לפי מצב החיפוש', () async {
-        final engine = _RecordingSearchEngineOperations();
+        await gateway.search(engine, request).drain<void>();
+        expect(engine.lastRequest, same(request));
 
-        await invoke(engine, _request(SearchMode.exact));
-        await invoke(engine, _request(SearchMode.advanced));
-        await invoke(engine, _request(SearchMode.fuzzy));
-
-        expect(engine.calls, expectedCalls);
+        engine.lastRequest = null;
+        await gateway.countByBook(engine, request);
+        expect(engine.lastRequest, same(request));
       });
     }
   });
-}
-
-SearchEngineRequest _request(SearchMode mode) {
-  return SearchEngineRequest(
-    query: 'שלום עולם',
-    facets: const ['/'],
-    limit: 20,
-    offset: 0,
-    order: ResultsOrder.relevance,
-    searchMode: mode,
-    distance: 2,
-  );
-}
-
-enum _EngineCall {
-  searchExact,
-  searchAdvanced,
-  searchFuzzy,
-  searchAndCountExact,
-  searchAndCountAdvanced,
-  searchAndCountFuzzy,
-  searchExactStream,
-  searchAdvancedStream,
-  searchFuzzyStream,
-  countExact,
-  countAdvanced,
-  countFuzzy,
-  countByBookExact,
-  countByBookAdvanced,
-  countByBookFuzzy,
-  getFacetCountsExact,
-  getFacetCountsAdvanced,
-  getFacetCountsFuzzy,
-}
-
-// extends (ולא implements) כדי לרשת את מימושי ברירת המחדל של הממשק (searchStreamWithCounts).
-class _RecordingSearchEngineOperations extends SearchEngineOperations {
-  final List<_EngineCall> calls = [];
-
-  @override
-  Future<List<SearchResult>> searchExact(SearchEngineRequest request) async {
-    calls.add(_EngineCall.searchExact);
-    return const [];
-  }
-
-  @override
-  Future<List<SearchResult>> searchAdvanced(SearchEngineRequest request) async {
-    calls.add(_EngineCall.searchAdvanced);
-    return const [];
-  }
-
-  @override
-  Future<List<SearchResult>> searchFuzzy(SearchEngineRequest request) async {
-    calls.add(_EngineCall.searchFuzzy);
-    return const [];
-  }
-
-  @override
-  Future<SearchPageResult> searchAndCountExact(
-    SearchEngineRequest request,
-  ) async {
-    calls.add(_EngineCall.searchAndCountExact);
-    return const SearchPageResult(totalCount: 0, results: [], truncated: false);
-  }
-
-  @override
-  Future<SearchPageResult> searchAndCountAdvanced(
-    SearchEngineRequest request,
-  ) async {
-    calls.add(_EngineCall.searchAndCountAdvanced);
-    return const SearchPageResult(totalCount: 0, results: [], truncated: false);
-  }
-
-  @override
-  Future<SearchPageResult> searchAndCountFuzzy(
-    SearchEngineRequest request,
-  ) async {
-    calls.add(_EngineCall.searchAndCountFuzzy);
-    return const SearchPageResult(totalCount: 0, results: [], truncated: false);
-  }
-
-  @override
-  Stream<List<SearchResult>> searchExactStream(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) async* {
-    calls.add(_EngineCall.searchExactStream);
-    yield const [];
-  }
-
-  @override
-  Stream<List<SearchResult>> searchAdvancedStream(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) async* {
-    calls.add(_EngineCall.searchAdvancedStream);
-    yield const [];
-  }
-
-  @override
-  Stream<List<SearchResult>> searchFuzzyStream(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) async* {
-    calls.add(_EngineCall.searchFuzzyStream);
-    yield const [];
-  }
-
-  @override
-  Future<int> countExact(SearchEngineRequest request) async {
-    calls.add(_EngineCall.countExact);
-    return 0;
-  }
-
-  @override
-  Future<int> countAdvanced(SearchEngineRequest request) async {
-    calls.add(_EngineCall.countAdvanced);
-    return 0;
-  }
-
-  @override
-  Future<int> countFuzzy(SearchEngineRequest request) async {
-    calls.add(_EngineCall.countFuzzy);
-    return 0;
-  }
-
-  @override
-  Future<Map<String, int>> countByBookExact(
-    SearchEngineRequest request,
-  ) async {
-    calls.add(_EngineCall.countByBookExact);
-    return const {};
-  }
-
-  @override
-  Future<Map<String, int>> countByBookAdvanced(
-    SearchEngineRequest request,
-  ) async {
-    calls.add(_EngineCall.countByBookAdvanced);
-    return const {};
-  }
-
-  @override
-  Future<Map<String, int>> countByBookFuzzy(
-    SearchEngineRequest request,
-  ) async {
-    calls.add(_EngineCall.countByBookFuzzy);
-    return const {};
-  }
-
-  @override
-  Future<List<FacetCount>> getFacetCountsExact(
-    SearchEngineRequest request, {
-    required String facetPrefix,
-  }) async {
-    calls.add(_EngineCall.getFacetCountsExact);
-    return const [];
-  }
-
-  @override
-  Future<List<FacetCount>> getFacetCountsAdvanced(
-    SearchEngineRequest request, {
-    required String facetPrefix,
-  }) async {
-    calls.add(_EngineCall.getFacetCountsAdvanced);
-    return const [];
-  }
-
-  @override
-  Future<List<FacetCount>> getFacetCountsFuzzy(
-    SearchEngineRequest request, {
-    required String facetPrefix,
-  }) async {
-    calls.add(_EngineCall.getFacetCountsFuzzy);
-    return const [];
-  }
-
-  @override
-  void primeHighlightPattern(SearchEngineRequest request) {}
 }

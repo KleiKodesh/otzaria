@@ -95,7 +95,7 @@ Future<void> main() async {
     'חיפוש-מחדש פנימי משמר את האפשרויות המתקדמות',
     () {
       test('החיפוש הראשוני מעביר את האפשרויות למנוע', () async {
-        final request = await requestAfter(UpdateNumResults(200));
+        final request = await requestAfter(RerunSearch());
         expect(request.searchOptions, nikudOptions);
       });
 

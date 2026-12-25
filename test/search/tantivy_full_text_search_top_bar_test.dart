@@ -94,11 +94,6 @@ class _SearchBloc extends SearchBloc {
   }) => export;
 
   void publish(SearchState state) => emit(state);
-
-  @override
-  void add(SearchEvent event) {
-    if (event is! LoadMoreResults) super.add(event);
-  }
 }
 
 /// כפתורי הסרגל בלבד: גוף המסך (מצב ריק, אחרי התוצאות) מציג את אותו ווידג'ט
@@ -636,7 +631,7 @@ Future<void> main() async {
     searchBloc.publish(searchBloc.state.copyWith(totalResults: 123));
     await tester.pump();
     await tester.pump();
-    expect(find.textContaining('0/123'), findsOneWidget);
+    expect(find.textContaining('123'), findsOneWidget);
     expect(identical(tester.widget(treeFinder), tree), isTrue);
 
     final counts = {'/': 2, '/תנ"ך': 2, '/תנ"ך/id:7': 2};
@@ -675,12 +670,12 @@ Future<void> main() async {
         state: SearchState(
           searchQuery: 'בדיקה',
           results: [result(1), result(2)],
-          totalResults: 3,
+          totalResults: 4213,
         ),
       );
       final parts = {
         'layout': find.byType(SearchResultsLayout),
-        'counts': find.textContaining('2/3'),
+        'counts': find.textContaining('4213'),
         'card': find.byType(SearchResultOpenInNewTabRegion).first,
         'terms': find
             .descendant(
@@ -728,11 +723,14 @@ Future<void> main() async {
 
       // אצוות תוצאות: הרשימה והמונים מתעדכנים, הסרגל נשאר.
       searchBloc.publish(
-        searchBloc.state.copyWith(results: [result(1), result(2), result(3)]),
+        searchBloc.state.copyWith(
+          results: [result(1), result(2), result(3)],
+          totalResults: 4214,
+        ),
       );
       await tester.pump();
       await tester.pump();
-      expect(find.textContaining('3/3'), findsOneWidget);
+      expect(find.textContaining('4214'), findsOneWidget);
       expect(find.byType(SearchResultOpenInNewTabRegion), findsNWidgets(3));
       expectNotRebuilt(['layout', 'terms', 'order', 'grouping']);
     });
@@ -747,7 +745,7 @@ Future<void> main() async {
     }
     await pumpSearch(tester, width: 1200);
 
-    expect(find.textContaining('אוצריא: 0/12'), findsOneWidget);
+    expect(find.textContaining('אוצריא: 12'), findsOneWidget);
     expect(find.textContaining('היברובוקס: 3 ספרים'), findsOneWidget);
     expect(find.byType(ExternalResultsPositionControl), findsOneWidget);
     expect(
@@ -830,7 +828,7 @@ Future<void> main() async {
       find.byType(ExternalResultsPositionControl),
     );
     expect(control.compact, isTrue);
-    expect(find.textContaining('אוצריא: 0/12'), findsOneWidget);
+    expect(find.textContaining('אוצריא: 12'), findsOneWidget);
     expect(find.textContaining('היברובוקס: 3 ספרים'), findsOneWidget);
     final menu = tester.widget<AppPopupMenuButton<bool>>(
       find.descendant(
@@ -978,7 +976,7 @@ Future<void> main() async {
 
     expect(tester.takeException(), isNull);
     // בלי maxLines הטקסט נכרך לשתי שורות בתוך סרגל בגובה שורה אחת.
-    final engineText = find.text('0/4711');
+    final engineText = find.text('4711');
     expect(engineText, findsOneWidget);
     final textWidget = tester.widget<Text>(engineText);
     expect(textWidget.maxLines, 1);
@@ -990,7 +988,7 @@ Future<void> main() async {
         matching: find.byWidgetPredicate(
           (widget) =>
               widget is Tooltip &&
-              widget.message == '0/4711 תוצאות מאוחדות (מתוך 12345)',
+              widget.message == '4711 תוצאות מאוחדות (מתוך 12345)',
         ),
       ),
       findsOneWidget,
@@ -1014,7 +1012,7 @@ Future<void> main() async {
       ),
     );
 
-    final engineText = find.textContaining('אוצריא: 0/47');
+    final engineText = find.textContaining('אוצריא: 47');
     expect(engineText, findsOneWidget);
     final textWidget = tester.widget<Text>(engineText);
     expect(textWidget.maxLines, 1);

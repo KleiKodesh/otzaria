@@ -35,6 +35,9 @@ class UpdateSearchQuery extends SearchEvent {
   final Map<String, String>? negativeCustomSpacing;
   final Map<int, List<String>>? negativeAlternativeWords;
   final Map<String, Map<String, bool>>? negativeSearchOptions;
+
+  /// אותו חיפוש בקיבוץ אחר: מצטרף במנוע לחיפוש הרץ, אם יש כזה.
+  final bool regroup;
   UpdateSearchQuery(
     this.query, {
     this.negativeQuery,
@@ -44,6 +47,7 @@ class UpdateSearchQuery extends SearchEvent {
     Map<String, String>? negativeCustomSpacing,
     Map<int, List<String>>? negativeAlternativeWords,
     Map<String, Map<String, bool>>? negativeSearchOptions,
+    this.regroup = false,
   }) : customSpacing = customSpacing == null
            ? null
            : Map.unmodifiable(customSpacing),
@@ -56,7 +60,7 @@ class UpdateSearchQuery extends SearchEvent {
        negativeSearchOptions = _freezeOptions(negativeSearchOptions);
 
   // הקפאה כבר בעת יצירת האירוע מגינה גם על תור ה-bloc ועל חיפוש חוזר
-  // בסינון/דפדוף, לפני שהאירוע הגיע לבניית SearchQuerySnapshot.
+  // בסינון, לפני שהאירוע הגיע לבניית SearchQuerySnapshot.
   static Map<int, List<String>>? _freezeAlternatives(
     Map<int, List<String>>? values,
   ) => values == null
@@ -179,11 +183,6 @@ class UpdateResultGrouping extends SearchEvent {
   UpdateResultGrouping(this.grouping);
 }
 
-class UpdateNumResults extends SearchEvent {
-  final int numResults;
-  UpdateNumResults(this.numResults);
-}
-
 class ResetSearch extends SearchEvent {}
 
 // Event פנימי לעדכון facet counts
@@ -209,20 +208,10 @@ class ReplaceFacetCounts extends SearchEvent {
   });
 }
 
-// Event לטעינת תוצאות נוספות
-class LoadMoreResults extends SearchEvent {
-  final Map<String, String>? customSpacing;
-  final Map<int, List<String>>? alternativeWords;
-  final Map<String, Map<String, bool>>? searchOptions;
-  final Map<String, String>? negativeCustomSpacing;
-  final Map<int, List<String>>? negativeAlternativeWords;
-  final Map<String, Map<String, bool>>? negativeSearchOptions;
-  LoadMoreResults({
-    this.customSpacing,
-    this.alternativeWords,
-    this.searchOptions,
-    this.negativeCustomSpacing,
-    this.negativeAlternativeWords,
-    this.negativeSearchOptions,
-  });
+/// השורות [from] .. [to] של הרשימה מוצגות כעת; אלה שסביבן נקראות מהחיפוש
+/// השמור, בלי חיפוש נוסף.
+class ShowResultRows extends SearchEvent {
+  final int from;
+  final int to;
+  const ShowResultRows(this.from, this.to);
 }

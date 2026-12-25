@@ -77,8 +77,6 @@ class PluginSearchResultsActions extends StatelessWidget {
         (state.results.isEmpty && state.resultsTruncated)) {
       return const [];
     }
-    // טעינת המשך (תוצאות כבר מוצגות, בלי ספירה) אינה מסתירה את הכפתור:
-    // אחרת הוא היה מהבהב ומזיז את הסרגל בכל עמוד שנטען.
     if (state.isLoading && (state.isCounting || state.results.isEmpty)) {
       return const [];
     }

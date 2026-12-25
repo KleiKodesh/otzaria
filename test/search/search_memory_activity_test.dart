@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'package:otzaria/search/models/search_engine_types.dart';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 import 'package:otzaria/search/search_engine_gateway.dart';
 
 void main() {
@@ -13,45 +13,30 @@ void main() {
   test('חיפושים מקבילים נספרים עד שכולם מסתיימים', () async {
     final first = _PendingEngine();
     final second = _PendingEngine();
-    final a = gateway.search(first, request);
-    final b = gateway.search(second, request);
+    final a = gateway.firstRows(first, request);
+    final b = gateway.firstRows(second, request);
+    await pumpEventQueue();
     expect(SearchEngineGateway.hasActiveOperations, isTrue);
-    first.result.complete([]);
+    await first.lists.close();
     await a;
     expect(SearchEngineGateway.hasActiveOperations, isTrue);
-    second.result.complete([]);
+    await second.lists.close();
     await b;
   });
 
   test('כשל חיפוש משחרר את מונה הפעילות', () async {
     final engine = _PendingEngine();
-    final pending = gateway.search(engine, request);
+    final pending = gateway.countByBook(engine, request);
     final expectation = expectLater(pending, throwsStateError);
-    engine.result.completeError(StateError('injected'));
+    engine.counts.completeError(StateError('injected'));
     await expectation;
-  });
-
-  test('חיפוש ביטוי ליטרלי משתתף באותו מונה', () async {
-    final engine = _PendingEngine();
-    final pending = gateway.searchLiteralPhrase(
-      engine,
-      request,
-      includeAdjacentLine: false,
-    );
-    expect(SearchEngineGateway.hasActiveOperations, isTrue);
-    engine.result.complete([]);
-    await pending;
   });
 
   test('stream נספר רק בהאזנה ונשאר פעיל עד סיום הביטול', () async {
     final engine = _PendingEngine();
     final cancelled = Completer<void>();
-    engine.updates.onCancel = () => cancelled.future;
-    final stream = gateway.searchStreamWithCounts(
-      engine,
-      request,
-      chunkSize: 5,
-    );
+    engine.lists.onCancel = () => cancelled.future;
+    final stream = gateway.search(engine, request);
     expect(SearchEngineGateway.hasActiveOperations, isFalse);
     final subscription = stream.listen((_) {});
     await Future<void>.delayed(Duration.zero);
@@ -61,40 +46,27 @@ void main() {
     expect(SearchEngineGateway.hasActiveOperations, isTrue);
     cancelled.complete();
     await cancelling;
-    await engine.updates.close();
+    await engine.lists.close();
   });
 
   test('כשל ב-stream אינו משאיר פעילות לאחר סגירתו', () async {
     final engine = _PendingEngine();
-    final pending = gateway
-        .searchStreamWithCounts(engine, request, chunkSize: 5)
-        .toList();
+    final pending = gateway.search(engine, request).toList();
     final expectation = expectLater(pending, throwsStateError);
-    engine.updates.addError(StateError('injected'));
-    await engine.updates.close();
+    engine.lists.addError(StateError('injected'));
+    await engine.lists.close();
     await expectation;
   });
 }
 
 class _PendingEngine extends SearchEngineOperations {
-  final result = Completer<List<SearchResult>>();
-  final updates = StreamController<SearchStreamUpdate>();
+  final counts = Completer<Map<String, int>>();
+  final lists = StreamController<SearchResultList>();
 
   @override
-  Future<List<SearchResult>> searchExact(SearchEngineRequest request) =>
-      result.future;
+  Stream<SearchResultList> search(SearchEngineRequest request) => lists.stream;
 
   @override
-  Future<List<SearchResult>> searchInlineExact(SearchEngineRequest request) =>
-      result.future;
-
-  @override
-  Stream<SearchStreamUpdate> searchStreamWithCounts(
-    SearchEngineRequest request, {
-    required int chunkSize,
-  }) => updates.stream;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) =>
-      throw UnimplementedError('$invocation');
+  Future<Map<String, int>> countByBook(SearchEngineRequest request) =>
+      counts.future;
 }

@@ -1,5 +1,8 @@
 import 'dart:async';
+
 import 'package:otzaria/search/models/search_engine_types.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
+
 import 'dart:convert';
 import 'dart:typed_data';
 // dart:io מגדיר Link משלו (קישור בקובץ־מערכת) שמתנגש ב-Link של הקישורים.
@@ -71,7 +74,7 @@ import 'package:otzaria/book_common/models/commentator_group.dart';
 import 'package:otzaria/book_common/utils/commentator_group_builder.dart';
 import 'package:otzaria/library/models/library.dart';
 import 'package:otzaria/search/search_engine_gateway.dart'
-    show isSearchCancelledError, LexicalSearchRequestIds, SearchCountProgress;
+    show isSearchCancelledError, LexicalSearchRequestIds;
 import 'package:otzaria/search/search_repository.dart';
 import 'package:otzaria/search/search_query_builder.dart';
 import 'package:otzaria/plugins/bridge/plugin_reference_resolver.dart';
@@ -103,7 +106,7 @@ import 'package:otzaria/tools/biographies/models/biographies_bundle.dart';
 import 'package:otzaria/tools/biographies/models/biography.dart';
 import 'package:otzaria/tools/biographies/repository/biographies_repository.dart';
 import 'package:otzaria/tools/dictionary/repository/dictionary_lookup_repository.dart';
-import 'package:otzaria/tools/gematria/gematria_search.dart';
+import 'package:otzaria/tools/gematria/gematria_search.dart' hide SearchResult;
 import 'package:otzaria/utils/text/ref_helper.dart';
 import 'package:otzaria/tabs/models/external_book_matches.dart';
 import 'package:otzaria/tabs/models/tab.dart';
@@ -1012,7 +1015,7 @@ class PluginBridgeAdapter {
   static const _maxConcurrentNetworkFetchStreams = 4;
   static const _maxNetworkFetchChunkCodeUnits = 32 * 1024;
   static const _maxSearchDuration = Duration(minutes: 2);
-  static const _searchIdleTimeout = Duration(seconds: 30);
+  static const _searchChunkSize = 50;
   static final _streamIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
 
   static bool isStreamCancellationPayload(Map<String, dynamic> args) {
@@ -3308,7 +3311,8 @@ class PluginBridgeAdapter {
     return true;
   }
 
-  /// מזרים את `search.query` באותו מסלול chunks של מסך החיפוש.
+  /// מזרים את `search.query`: העמוד המבוקש נקרא מרשימת התוצאות של החיפוש,
+  /// בקבוצות של [_searchChunkSize].
   Future<Map<String, dynamic>> _runPluginSearch(
     Map<String, dynamic> args, {
     required PluginRpcEventSink? eventSink,
@@ -3344,12 +3348,10 @@ class PluginBridgeAdapter {
     final regexRequestId = request.regex
         ? LexicalSearchRequestIds.next()
         : null;
-    final stream = _dependencies.searchRepository.searchTextsStreamWithCounts(
+    final stream = _dependencies.searchRepository.searchLists(
       SearchEngineRequest(
         query: request.sanitizedQuery,
         facets: facets,
-        limit: request.limit,
-        offset: request.offset,
         order: request.order,
         searchMode: request.searchMode,
         distance: request.distance,
@@ -3369,12 +3371,11 @@ class PluginBridgeAdapter {
         anyOrder: request.anyOrder,
         cancelRequestId: regexRequestId,
       ),
-      chunkSize: 50,
     );
     final vocalizedSearch = SearchQueryBuilder.optionsRequestVocalized(
       request.effectiveSearchOptions,
     );
-    final iterator = StreamIterator<SearchStreamUpdate>(stream);
+    final iterator = StreamIterator<SearchResultList>(stream);
     var cancelled = false;
     var expired = false;
     Future<void>? engineCancellation;
@@ -3403,77 +3404,86 @@ class PluginBridgeAdapter {
       unawaited(cancel());
     });
     var sequence = 0;
-    int? totalCount;
-    int? groupCount;
-    var truncated = false;
     var completed = false;
     final restrictedByPath = <String, bool>{};
-    try {
-      while (await iterator.moveNext().timeout(_searchIdleTimeout)) {
-        final update = iterator.current;
-        final engineUpdate = update is SearchSnapshotUpdate
-            ? update.update
-            : update;
-        // בזרם רג׳קס תוצאות יכולות להקדים את הספירה הסופית.
-        if (request.regex && engineUpdate is SearchCountProgress) continue;
-        if (update.totalCount != null) {
-          totalCount = update.totalCount;
-          groupCount = update.groupCount;
-          truncated = update.truncated;
+    Future<void> sendChunk(
+      SearchResultList list,
+      List<SearchResult> results, {
+      required bool withBookCounts,
+    }) async {
+      _ensureBookIndex(library);
+      final booksByPath = _booksByIndexedPath;
+      for (final result in results) {
+        if (result.isPdf || restrictedByPath.containsKey(result.filePath)) {
+          continue;
         }
-        if (update.results.isNotEmpty || update.bookCounts != null) {
-          _ensureBookIndex(library);
-        }
-        final booksByPath = _booksByIndexedPath;
-        for (final result in update.results) {
-          if (result.isPdf || restrictedByPath.containsKey(result.filePath)) {
-            continue;
-          }
-          restrictedByPath[result.filePath] = await _isTextRestricted(
-            booksByPath[result.filePath] ?? TextBook(title: result.title),
-          );
-        }
-        final namesByPath = await _searchResultNames(
-          update.results.map((r) => (filePath: r.filePath, title: r.title)),
-          booksByPath,
-          raw: rawNames,
+        restrictedByPath[result.filePath] = await _isTextRestricted(
+          booksByPath[result.filePath] ?? TextBook(title: result.title),
         );
-        await eventSink(_searchStreamEvent, {
-          'streamId': streamId,
-          'chunk': {
-            'sequence': sequence++,
-            'results': [
-              for (final result in update.results)
-                PluginSearchApi.resultToJson(
-                  result,
-                  booksByPath[result.filePath],
-                  booksByPath: booksByPath,
-                  textRestricted: restrictedByPath[result.filePath] ?? false,
-                  vocalizedSearch: vocalizedSearch,
-                  filterText: (text) => filterPluginDivineNamesText(
-                    text,
-                    namesByPath[result.filePath]!,
-                  ),
+      }
+      final namesByPath = await _searchResultNames(
+        results.map((r) => (filePath: r.filePath, title: r.title)),
+        booksByPath,
+        raw: rawNames,
+      );
+      final bookCounts = withBookCounts ? list.bookCounts : null;
+      await eventSink(_searchStreamEvent, {
+        'streamId': streamId,
+        'chunk': {
+          'sequence': sequence++,
+          'results': [
+            for (final result in results)
+              PluginSearchApi.resultToJson(
+                result,
+                booksByPath[result.filePath],
+                booksByPath: booksByPath,
+                textRestricted: restrictedByPath[result.filePath] ?? false,
+                vocalizedSearch: vocalizedSearch,
+                filterText: (text) => filterPluginDivineNamesText(
+                  text,
+                  namesByPath[result.filePath]!,
                 ),
+              ),
+          ],
+          'total': list.complete ? list.hitCount : null,
+          'groupCount': list.complete ? list.groupCount : null,
+          'truncated': list.truncated,
+          'limit': request.limit,
+          'offset': request.offset,
+          'facets': facets,
+          if (request.includeBookCounts && bookCounts != null)
+            'bookCounts': [
+              for (final entry in bookCounts.entries)
+                if (booksByPath[entry.key] case final Book book)
+                  {
+                    ...PluginBookIdentity.toJsonWithUid(book),
+                    'title': book.title,
+                    'count': entry.value,
+                  },
             ],
-            'total': totalCount,
-            'groupCount': groupCount,
-            'truncated': truncated,
-            'limit': request.limit,
-            'offset': request.offset,
-            'facets': facets,
-            if (request.includeBookCounts && update.bookCounts != null)
-              'bookCounts': [
-                for (final entry in update.bookCounts!.entries)
-                  if (booksByPath[entry.key] case final Book book)
-                    {
-                      ...PluginBookIdentity.toJsonWithUid(book),
-                      'title': book.title,
-                      'count': entry.value,
-                    },
-              ],
-          },
-        });
+        },
+      });
+    }
+
+    try {
+      final pageEnd = request.offset + request.limit;
+      var next = request.offset;
+      while (await iterator.moveNext()) {
+        final list = iterator.current;
+        // קבוצה ממשיכה לגדול עד סוף החיפוש, ולכן נשלחת רק כשהוא הסתיים.
+        if (!list.complete && request.grouping != null) continue;
+        var countsPending = list.complete;
+        final end = math.min(pageEnd, list.length);
+        while (!cancelled && (next < end || countsPending)) {
+          final results = next < end
+              ? await list.rows(next, math.min(_searchChunkSize, end - next))
+              : const <SearchResult>[];
+          if (cancelled) break;
+          await sendChunk(list, results, withBookCounts: countsPending);
+          countsPending = false;
+          if (results.isEmpty) break;
+          next += results.length;
+        }
       }
       if (expired) throw TimeoutException('Search stream timed out');
       completed = !cancelled;
@@ -3483,6 +3493,11 @@ class PluginBridgeAdapter {
         'chunks': sequence,
       };
     } catch (error) {
+      // קריאת שורות של חיפוש שבוטל נכשלת; הביטול הוא התוצאה.
+      if (cancelled) {
+        if (expired) throw TimeoutException('Search stream timed out');
+        return {'completed': false, 'cancelled': true, 'chunks': sequence};
+      }
       if (request.regex && isSearchCancelledError(error)) {
         if (expired) throw TimeoutException('Search stream timed out');
         return {'completed': false, 'cancelled': true, 'chunks': sequence};

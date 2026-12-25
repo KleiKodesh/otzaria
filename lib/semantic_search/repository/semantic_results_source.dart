@@ -8,6 +8,9 @@ import 'package:flutter/foundation.dart';
 import 'package:otzaria/search/seforim/seforim_backend.dart'
     show SeforimBackend;
 import 'package:otzaria/semantic_search/models/semantic_search_request.dart';
+import 'package:otzaria/search/models/search_engine_types.dart'
+    show SearchResult;
+import 'package:otzaria/search/models/search_result_list.dart';
 import 'package:otzaria/search/search_engine_gateway.dart'
     show identicalTextLexicalGrouping;
 import 'package:otzaria/search/search_query_builder.dart';
@@ -20,6 +23,7 @@ import 'package:otzaria/semantic_search/repository/semantic_search_repository.da
 import 'package:otzaria/semantic_search/services/semantic_fallback_log.dart';
 import 'package:otzaria/semantic_search/services/semantic_slow_search_log.dart';
 import 'package:otzaria/utils/text/text_manipulation.dart' as utils;
+import 'package:otzaria_search/seforim_db.dart' show SearchEndedError;
 import 'package:otzaria/semantic_search/models/semantic_engine_types.dart'
     show
         MergedSibling,
@@ -229,6 +233,9 @@ class DebugLexicalPreviewSource implements SemanticResultsSource {
   final SearchRepository _searchRepository;
   int _generation = 0;
 
+  /// החיפוש המוצג; עמוד נוסף נקרא ממנו בלי לחפש שוב.
+  (String, SearchResultList)? _found;
+
   @override
   bool get isDebugPreview => true;
 
@@ -246,35 +253,52 @@ class DebugLexicalPreviewSource implements SemanticResultsSource {
     final generation = ++_generation;
     onSearching?.call();
     final stopwatch = Stopwatch()..start();
-    final page = await _searchRepository.searchTextsAndCount(
-      SearchEngineRequest(
-        query: SearchQueryBuilder.sanitizeQuery(options.query),
-        facets: options.facets,
-        limit: limit,
-        offset: offset,
-        grouping: options.groupIdenticalText
-            ? identicalTextLexicalGrouping
-            : null,
-        order: options.order,
-      ),
+    final request = SearchEngineRequest(
+      query: SearchQueryBuilder.sanitizeQuery(options.query),
+      facets: options.facets,
+      grouping: options.groupIdenticalText
+          ? identicalTextLexicalGrouping
+          : null,
+      order: options.order,
     );
+    final key = jsonEncode([
+      request.query,
+      request.facets,
+      request.order.name,
+      options.groupIdenticalText,
+    ]);
+    var list = offset > 0 && _found?.$1 == key ? _found!.$2 : null;
+    if (list == null) {
+      await for (final found in _searchRepository.searchLists(request)) {
+        if (generation != _generation) return null;
+        if (found.complete) list = found;
+      }
+      if (list == null || generation != _generation) return null;
+      _found = (key, list);
+    }
+    final List<SearchResult> results;
+    try {
+      results = await list.rows(offset, limit);
+    } on SearchEndedError {
+      _found = null;
+      rethrow;
+    }
     if (generation != _generation) return null;
     return SemanticResultsPage(
       items: [
-        for (var i = 0; i < page.results.length; i++)
-          _debugItem(page.results[i], offset + i + 1),
+        for (var i = 0; i < results.length; i++)
+          _debugItem(results[i], offset + i + 1),
       ],
-      hasMore:
-          offset + page.results.length < (page.groupCount ?? page.totalCount),
+      hasMore: offset + results.length < list.length,
       executedMode: 'lexicalOnly',
       semanticAvailable: false,
       fallbackReason: kSemanticDebugPreviewFallbackReason,
       latencyMs: stopwatch.elapsedMilliseconds,
-      totalCount: page.totalCount,
-      lexicalTotalCount: page.totalCount,
-      groupCount: page.groupCount,
+      totalCount: list.hitCount,
+      lexicalTotalCount: list.hitCount,
+      groupCount: list.groupCount,
       countsAreExact: true,
-      truncated: page.truncated,
+      truncated: list.truncated,
       candidateWindowTruncated: false,
     );
   }

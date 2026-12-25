@@ -5,13 +5,13 @@ import 'package:otzaria/search/bloc/search_bloc.dart';
 import 'package:otzaria/search/bloc/search_event.dart';
 import 'package:otzaria/search/models/search_completion.dart';
 import 'package:otzaria/search/models/search_configuration.dart';
-import 'package:otzaria/search/search_engine_gateway.dart'
-    show SearchCountProgress;
 import 'package:otzaria/search/search_repository.dart';
 import 'package:otzaria/settings/engine/app_settings_store.dart';
 import 'package:otzaria/search/models/search_engine_types.dart';
+import 'package:otzaria/search/models/search_result_list.dart';
 
 import '../test_helpers/memory_cache_provider.dart';
+import '../support/result_lists.dart';
 
 SearchResult _result(int id) => SearchResult(
   id: BigInt.from(id),
@@ -30,19 +30,16 @@ SearchResult _result(int id) => SearchResult(
 /// מנוע שנתקע עד שמבטלים אותו; כמו המנוע האמיתי, ביטול סוגר את הזרם בשקט.
 class _StuckRepository extends SearchRepository {
   bool closeOnCancel = true;
-  final List<StreamController<SearchStreamUpdate>> streams = [];
+  final List<StreamController<ScriptedUpdate>> streams = [];
   final List<int?> requestIds = [];
   final List<int> cancelled = [];
 
   @override
-  Stream<SearchStreamUpdate> searchTextsStreamWithCounts(
-    SearchEngineRequest request, {
-    int chunkSize = 50,
-  }) {
+  Stream<SearchResultList> searchLists(SearchEngineRequest request) {
     requestIds.add(request.cancelRequestId);
-    final controller = StreamController<SearchStreamUpdate>();
+    final controller = StreamController<ScriptedUpdate>();
     streams.add(controller);
-    return controller.stream;
+    return listsFromUpdates(controller.stream);
   }
 
   @override
@@ -107,7 +104,7 @@ Future<void> main() async {
     test('חיפוש שהחזיר תוצאה לפני הזמן אינו מסומן כאיטי', () async {
       await startStuckSearch();
       repository.streams.single.add(
-        SearchStreamUpdate(
+        ScriptedUpdate(
           totalCount: 1,
           results: [_result(1)],
           truncated: false,
@@ -172,10 +169,10 @@ Future<void> main() async {
       await waitForSlowSearch();
       repository.closeOnCancel = false;
       final stream = repository.streams.single;
-      stream.add(const SearchCountProgress(foundSoFar: 3, truncated: true));
+      stream.add(const ScriptedUpdate(totalCount: 3));
       await pumpEventQueue();
       expect(bloc.state.totalResults, 3);
-      final observed = <List<SearchResult>>[];
+      final observed = <List<SearchResult?>>[];
       final subscription = bloc.stream.listen(
         (state) => observed.add(state.results),
       );
@@ -183,7 +180,7 @@ Future<void> main() async {
 
       bloc.add(const StopSearch());
       stream.add(
-        SearchStreamUpdate(
+        ScriptedUpdate(
           totalCount: 1,
           results: [_result(1)],
           truncated: false,
@@ -252,7 +249,7 @@ Future<void> main() async {
       await startStuckSearch();
       await waitForSlowSearch();
       repository.streams.single.add(
-        SearchStreamUpdate(results: [_result(1)], truncated: false),
+        ScriptedUpdate(results: [_result(1)], truncated: false),
       );
       await pumpEventQueue();
 
@@ -265,7 +262,7 @@ Future<void> main() async {
       await startStuckSearch();
       await waitForSlowSearch();
       repository.streams.single.add(
-        const SearchStreamUpdate(totalCount: 0, results: [], truncated: false),
+        const ScriptedUpdate(totalCount: 0, results: [], truncated: false),
       );
       await repository.streams.single.close();
       await pumpEventQueue();

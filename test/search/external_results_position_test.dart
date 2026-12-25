@@ -6,7 +6,6 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:otzaria/search/bloc/search_bloc.dart';
-import 'package:otzaria/search/bloc/search_event.dart';
 import 'package:otzaria/search/bloc/search_state.dart';
 import 'package:otzaria/search/models/external_search_status.dart';
 import 'package:otzaria/search/view/external_search_results_section.dart';
@@ -23,13 +22,6 @@ class MockSettingsBloc extends MockBloc<SettingsEvent, SettingsState>
 class RecordingSearchBloc extends SearchBloc {
   RecordingSearchBloc(SearchState initialSearchState) {
     emit(initialSearchState);
-  }
-
-  @override
-  void add(SearchEvent event) {
-    if (event is! LoadMoreResults) {
-      super.add(event);
-    }
   }
 }
 

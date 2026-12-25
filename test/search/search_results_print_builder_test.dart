@@ -82,7 +82,6 @@ _Job _create(
     request: const SearchEngineRequest(
       query: 'תוכן',
       facets: ['/הלכה'],
-      expectedSnapshot: 'print-snapshot',
       order: ResultsOrder.relevance,
       grouping: ResultGrouping.identicalText,
     ),
@@ -103,19 +102,8 @@ void main() {
     await job.export.load();
     expect(job.repository.pages.map((page) => page.offset), [0, 200, 400]);
     expect(job.repository.pages.map((page) => page.limit), [200, 200, 51]);
-    expect(job.repository.pages.every((page) => page.grouping == null), isTrue);
-    expect(
-      job.repository.pages.every(
-        (page) => page.order == ResultsOrder.relevance,
-      ),
-      isTrue,
-    );
-    expect(
-      job.repository.pages.every(
-        (page) => page.expectedSnapshot == 'print-snapshot',
-      ),
-      isTrue,
-    );
+    expect(job.repository.exports.single.grouping, isNull);
+    expect(job.repository.exports.single.order, ResultsOrder.relevance);
     expect(job.export.state.collected, 451);
     expect(job.export.state.isPartial, isFalse);
     expect(
@@ -313,9 +301,7 @@ void main() {
         );
       },
     );
-    job.repository.onVerifySnapshot = (_) async {
-      if (changed) throw const SearchSnapshotChanged();
-    };
+    job.repository.onIsCurrent = () async => !changed;
     final loading = job.export.load();
     await started.future;
     changed = true;

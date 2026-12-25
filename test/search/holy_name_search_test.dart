@@ -96,7 +96,7 @@ Future<void> main() async {
 
     test('חיפוש רגיל עם "יקוק" עובר למתקדם עם השם כחלופה', () async {
       final engine = RecordingSearchEngine();
-      await gateway.search(
+      await gateway.firstRows(
         engine,
         const SearchEngineRequest(query: '$_placeholder אלהינו', facets: ['/']),
       );
@@ -108,7 +108,7 @@ Future<void> main() async {
 
     test('חיפוש מתקדם שומר את המצב ומוסיף את החלופה', () async {
       final engine = RecordingSearchEngine();
-      await gateway.search(
+      await gateway.firstRows(
         engine,
         const SearchEngineRequest(
           query: 'ברוך $_placeholder',
@@ -126,7 +126,7 @@ Future<void> main() async {
 
     test('מעבר למתקדם משמר את "בכל סדר"', () async {
       final engine = RecordingSearchEngine();
-      await gateway.search(
+      await gateway.firstRows(
         engine,
         const SearchEngineRequest(
           query: '$_placeholder אלהינו',
@@ -141,7 +141,7 @@ Future<void> main() async {
     test('חיפוש בלי "יקוק" ומקורב אינם משתנים', () async {
       final engine = RecordingSearchEngine();
       const plain = SearchEngineRequest(query: 'שלום עולם', facets: ['/']);
-      await gateway.search(engine, plain);
+      await gateway.firstRows(engine, plain);
       expect(identical(engine.lastRequest, plain), isTrue);
 
       const fuzzy = SearchEngineRequest(
@@ -149,7 +149,7 @@ Future<void> main() async {
         facets: ['/'],
         searchMode: SearchMode.fuzzy,
       );
-      await gateway.search(engine, fuzzy);
+      await gateway.firstRows(engine, fuzzy);
       expect(identical(engine.lastRequest, fuzzy), isTrue);
     });
   }, skip: engineReady ? false : searchEngineSkipReason);
@@ -199,7 +199,7 @@ Future<void> main() async {
 
     test('השאילתה השלילית מורחבת כמו החיובית', () async {
       final engine = RecordingSearchEngine();
-      await const SearchEngineGateway().search(
+      await const SearchEngineGateway().firstRows(
         engine,
         const SearchEngineRequest(
           query: 'ברוך',

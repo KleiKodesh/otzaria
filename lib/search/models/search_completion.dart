@@ -42,6 +42,6 @@ class SearchCompletion {
   /// הספירה חלקית: המנוע עצר לפני סוף האינדקס, ו-[total] הוא חסם תחתון.
   final bool truncated;
 
-  /// כמה תוצאות נטענו בפועל לרשימה (לכל היותר `numResults`).
+  /// כמה שורות ברשימה: תוצאות, או קבוצות כשהאיחוד פעיל.
   final int returned;
 }

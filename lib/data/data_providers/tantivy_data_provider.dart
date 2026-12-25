@@ -213,11 +213,13 @@ class TantivyDataProvider {
     WordMatchMode wordMatchMode = WordMatchMode.all,
     int? wordMatchCount,
     bool anyOrder = false,
+    ResultsOrder order = ResultsOrder.relevance,
     int? cancelRequestId,
   }) async {
     final request = SearchEngineRequest(
       query: query,
       facets: facets,
+      order: order,
       searchMode: fuzzy ? SearchMode.fuzzy : searchMode,
       distance: distance,
       negativeQuery: negativeQuery,
@@ -237,11 +239,10 @@ class TantivyDataProvider {
       anyOrder: anyOrder,
       cancelRequestId: cancelRequestId,
     );
-    final results = await _searchGateway.countByBook(
+    return _searchGateway.countByBook(
       await SearchRepository.engineOperations(),
       request,
     );
-    return Map<String, int>.from(results);
   }
 
   /// Clears the index of the app's own documents (the user index); the
